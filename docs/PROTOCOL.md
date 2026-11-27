@@ -1,6 +1,6 @@
 # SmartXonnect `JUPITER_U566` BLE Protocol Reference
 
-Derived from static DEX verification of `com.tvsm.connect` **v8.14.3** (`JupiterSpeedOMeter1..4`, `JupiterClusterDataReceiver`, `JupiterMobileToCluster`, `BlePacketsProvider`) and real cached telemetry from a **2025 TVS Jupiter 125 SmartXonnect** (`TVSNT0FHB1790`, `vehicleId=22`, `vehicleModel=163`, `speedoSWVersion=1`, `theme=2`).
+Derived from static DEX verification of `com.tvsm.connect` **v8.14.3** (`JupiterSpeedOMeter1..4`, `JupiterClusterDataReceiver`, `JupiterMobileToCluster`, `BlePacketsProvider`) and live scooter captures from a **2025 TVS Jupiter 125 SmartXonnect** (`TVSHD0FHB1790` / `TVSNT0FHB1790`, `vehicleId=22`, `vehicleModel=163`, `speedoSWVersion=1`, `theme=2`, `~1 Hz` telemetry cadence).
 
 ---
 

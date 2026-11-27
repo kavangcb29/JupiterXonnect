@@ -30,6 +30,7 @@ import dev.jupiter.xonnect.protocol.OutboundPacketId
 import dev.jupiter.xonnect.state.ConnectionState
 import dev.jupiter.xonnect.state.RideStateStore
 import dev.jupiter.xonnect.ui.MainActivity
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,7 +47,13 @@ import java.util.Locale
 
 class RideForegroundService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        RideStateStore.log(
+            "ERR",
+            "Service worker error: ${throwable.javaClass.simpleName}: ${throwable.message ?: "unknown"}",
+        )
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
     private lateinit var transport: ScooterBleTransport
     private lateinit var dispatcher: AssistantAndMediaDispatcher
     private val silenceGap = SilenceGapDetector()
@@ -479,11 +486,11 @@ class RideForegroundService : Service() {
         return if (pct in 1..100) pct else 80
     }
 
-    private fun readSignalBucket(): Int {
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return 3
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return 0
-        return if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) 4 else 2
-    }
+    private fun readSignalBucket(): Int = runCatching {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return@runCatching 3
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching 0
+        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) 4 else 2
+    }.getOrDefault(3)
 
     private fun openRideCsv() {
         runCatching {

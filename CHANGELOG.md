@@ -2,6 +2,11 @@
 
 All notable versions of **JupiterXonnect** starting from the initial phone-verified release.
 
+## [0.2.1] - 2026-11-27 *(Live Scooter Test Hotfix)*
+### Fixed
+- **Crash Immediately After Scooter Connect (`SecurityException: ACCESS_NETWORK_STATE`):** Added `<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />` to `AndroidManifest.xml`, guarded `RideForegroundService.readSignalBucket()` with `runCatching`, and added a `CoroutineExceptionHandler` to the foreground service IO `CoroutineScope` so unexpected worker errors log instead of crashing the process.
+- **False Gemini Assistant Auto-Launch on 1 Hz Jupiter Telemetry (`SilenceGapDetector`):** Live scooter ride logs confirmed the 2025 TVS Jupiter 125 (`TVSHD0FHB1790` / `TVSNT0FHB1790`) streams `0x10` telemetry at `~1 Hz` (`~1000 ms`) rather than `50 Hz`, which caused `SilenceGapDetector`'s `551..3500 ms` hold window to fire Gemini (`ACTION_VOICE_SEARCH_HANDS_FREE`) on every normal telemetry tick. Gated `SilenceGapDetector` to arm only after sustained `>= 8.3 Hz` intervals (`>= 10` intervals of `10..120 ms` spanning `>= 300 ms`), eliminating false triggers on 1 Hz Jupiter streams and queued BLE bursts.
+
 ## [0.2.0] - 2026-11-27
 ### Added
 - **Full ECU & Engine Diagnostics Tab (`ECU`):** Surfaces decoded `0x10`, `0x11`, `0x18`, and `0x19` telemetry including Throttle (`0.5%` steps), Engine Load, Fuel Injection Time (`us` & `ms`), Accumulated Injection Time, Injection Volume, Engine & Intake Air Temperatures (both SAE `-40 °C` and raw byte), MAP/Baro, Instant/Avg Fuel Economy, DTE, i-Touchstart (`iSS`) active flag/count/duration, `MIL`/`ISG` blink fault codes, SW version, model ID, theme, and OTA status.

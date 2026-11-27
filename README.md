@@ -1,12 +1,12 @@
 # JupiterXonnect
 
-Custom Android BLE companion app built for the **2025 TVS Jupiter 125 SmartXonnect** (`JUPITER_U566`, `vehicleId=22`, `vehicleModel=163`, advertising name `TVSNT0FHB1790`).
+Custom Android BLE companion app built for the **2025 TVS Jupiter 125 SmartXonnect** (`JUPITER_U566`, `vehicleId=22`, `vehicleModel=163`, advertising name `TVSHD0FHB1790` / `TVSNT0FHB1790`).
 
 No TVS account, no TVS cloud telemetry dependency, and no firmware modification required.
 
 ---
 
-## Key Capabilities (`v0.2.0`)
+## Key Capabilities (`v0.2.1`)
 
 1. **Drop-Proof BLE GATT Bridge (`ScooterBleTransport`, `RideForegroundService`)**
    - Unfiltered BLE scan ranking `TVSNT*`, `JUPITER*`, and SmartXonnect service UUID (`5456534d-5647-5341-5342-454e544f5251`).
