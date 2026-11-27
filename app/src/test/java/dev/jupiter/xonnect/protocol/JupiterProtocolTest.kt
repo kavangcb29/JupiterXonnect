@@ -1,0 +1,191 @@
+package dev.jupiter.xonnect.protocol
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class JupiterProtocolTest {
+
+    @Test
+    fun `TVSNT0FHB1790 is prioritized as SmartXonnect match even without UUID`() {
+        val score = SmartXonnectGatt.matchScore("TVSNT0FHB1790", emptyList())
+        assertTrue("Expected score >= 50 for TVSNT0FHB1790", score >= 50)
+    }
+
+    @Test
+    fun `keepalive 0x4A carries valid byte-18 checksum and terminator`() {
+        val frame = JupiterFrameBuilder.keepalive0x4A(
+            signalLevel = 4,
+            batteryPercent = 82,
+            ambientTempC = 28,
+            findMe = true,
+            nowMillis = 1795275057376L,
+        )
+        assertEquals(20, frame.size)
+        assertEquals(0x5B, frame[0].toInt() and 0xFF)
+        assertEquals(0x4A, frame[1].toInt() and 0xFF)
+        assertEquals(0x01, frame[17].toInt() and 0xFF)
+        assertEquals(0xFF, frame[19].toInt() and 0xFF)
+
+        val sum18 = (0 until 18).sumOf { frame[it].toInt() and 0xFF }
+        assertEquals((255 - (sum18 % 256)) and 0xFF, frame[18].toInt() and 0xFF)
+    }
+
+    @Test
+    fun `nav control 0x5A 0x4E encodes big-endian distance and ETA`() {
+        val frame = JupiterFrameBuilder.navControl0x5A4E(
+            distanceToTurnMeters = 550,
+            etaMinutes = 14,
+            remainingTripMeters = 4200,
+            pictogramId = ManeuverResolver.LEFT,
+        )
+        assertEquals(0x5A, frame[0].toInt() and 0xFF)
+        assertEquals(0x4E, frame[1].toInt() and 0xFF)
+        // 550 = 0x0226 big-endian
+        assertEquals(0x02, frame[2].toInt() and 0xFF)
+        assertEquals(0x26, frame[3].toInt() and 0xFF)
+        assertEquals(0x00, frame[4].toInt() and 0xFF)
+        assertEquals(14, frame[5].toInt() and 0xFF)
+        assertEquals(ManeuverResolver.LEFT, frame[9].toInt() and 0xFF)
+        assertEquals(0xFF, frame[19].toInt() and 0xFF)
+    }
+
+    @Test
+    fun `sanitizer converts separators to spaces and preserves readable titles`() {
+        val full = JupiterTextSanitizer.sanitize("Blinding Lights - The Weeknd", maxBytes = 64)
+        assertEquals("Blinding Lights The Weeknd", full)
+        assertFalse(full.contains('X'))
+
+        val truncated = JupiterTextSanitizer.sanitize("Blinding Lights - The Weeknd", maxBytes = 17)
+        assertEquals("Blinding Lights T", truncated)
+        assertTrue(truncated.toByteArray(Charsets.UTF_8).size <= 17)
+    }
+
+    @Test
+    fun `decoder handles Jupiter 125 0x10 primary telemetry with low-nibble fuel and voice switch`() {
+        val raw = ByteArray(20)
+        raw[0] = 0x5A
+        raw[1] = 0x10
+        raw[2] = 42 // speed 42 kph
+        // Odometer 8541.7 km -> 85417 -> 0x014DA9
+        raw[3] = 0x01
+        raw[4] = 0x4D
+        raw[5] = 0xA9.toByte()
+        raw[6] = 0x83.toByte() // 3 bars + upper nibble reserve bit (as seen in CSV!)
+        raw[10] = 15 // 15 * 0.5 = 7.5% throttle
+        raw[11] = 0x31 // backlight=3, btPairMode=1
+        raw[12] = 0x04 // voice assist switch
+        raw[14] = 0x00
+        raw[15] = 0x00
+        raw[16] = 0x1A // 2.6 km trip F
+        raw[17] = 0x0E
+        raw[18] = 0x10 // 3600 RPM
+        raw[19] = 0xFF.toByte()
+
+        val evt = JupiterTelemetryDecoder.decode(raw, JupiterTelemetryState())
+        assertTrue(evt is InboundEvent.TelemetryUpdated)
+        val up = evt as InboundEvent.TelemetryUpdated
+        assertEquals(42, up.state.speedKph)
+        assertEquals(8541.7, up.state.odometerKm!!, 0.01)
+        assertEquals(3, up.state.fuelBars)
+        assertTrue(up.state.fuelReserve)
+        assertEquals(7.5, up.state.throttlePercent!!, 0.01)
+        assertEquals(3, up.state.backlightIllumination)
+        assertEquals(1, up.state.btPairMode)
+        assertEquals(2.6, up.state.tripFKm!!, 0.01)
+        assertEquals(3600, up.state.engineRpm)
+        assertEquals(ClusterSwitchAction.VOICE_ASSIST, up.switchAction)
+    }
+
+    @Test
+    fun `decoder handles 0x11 Jupiter model 163, blink codes, and captureScreenshot edge trigger`() {
+        val raw = ByteArray(20)
+        raw[0] = 0x5A
+        raw[1] = 0x11
+        raw[4] = 2
+        raw[6] = 0x88.toByte() // issActive bit 7 + state2
+        raw[7] = 1
+        raw[8] = 12 // MIL blink code
+        raw[9] = 163.toByte()
+        raw[10] = 0x04 // MIL bit 2 ON
+        raw[11] = 3 // ISG blink code
+        raw[14] = 2
+        raw[17] = 1 // captureScreenshot
+        raw[19] = 0xFF.toByte()
+
+        val evt = JupiterTelemetryDecoder.decode(raw, JupiterTelemetryState()) as? InboundEvent.TelemetryUpdated
+        assertNotNull(evt)
+        assertEquals(163, evt!!.state.vehicleModelId)
+        assertEquals(1, evt.state.speedoSwVersion)
+        assertTrue(evt.state.serviceReminderDue)
+        assertTrue(evt.state.issActive)
+        assertTrue(evt.state.milCheckEngineOn)
+        assertEquals(12, evt.state.milBlinkCode)
+        assertEquals(3, evt.state.isgBlinkCode)
+        assertEquals(1, evt.state.captureScreenshotFlag)
+        assertTrue(evt.screenshotRequested)
+
+        // Holding byte 17 = 1 on next frame should not re-trigger repeatedly
+        val evtRepeat = JupiterTelemetryDecoder.decode(raw, evt.state) as? InboundEvent.TelemetryUpdated
+        assertFalse(evtRepeat!!.screenshotRequested)
+    }
+
+    @Test
+    fun `decoder parses 0x18 ECU engine telemetry and 0x19 iSS economy frame`() {
+        val f18 = ByteArray(20)
+        f18[0] = 0x5A
+        f18[1] = 0x18
+        f18[2] = 18 // engineLoad
+        f18[3] = 0x01
+        f18[4] = 0x9C.toByte() // accumInj = 412
+        f18[5] = 42 // MAP
+        f18[6] = 101 // baro
+        f18[7] = 95 // intake raw = 95 (55C)
+        f18[8] = 131.toByte() // engine raw = 131 (91C)
+        f18[9] = 0x05
+        f18[10] = 0x00 // 1280 us = 1.280 ms
+        f18[11] = 139.toByte() // 13.9 V
+        f18[12] = 0x01
+        f18[13] = 0xA4.toByte() // running time = 420 s
+        f18[14] = 0x00
+        f18[15] = 11 // ecu dist = 11
+        f18[16] = 0x01
+        f18[17] = 0x40 // vol = 320
+        f18[19] = 0xFF.toByte()
+
+        val u18 = JupiterTelemetryDecoder.decode(f18, JupiterTelemetryState()) as InboundEvent.TelemetryUpdated
+        assertEquals(18, u18.state.engineLoad)
+        assertEquals(412, u18.state.accumulatedFuelInjectionTime)
+        assertEquals(42, u18.state.manifoldAirPressure)
+        assertEquals(55, u18.state.intakeAirTempC)
+        assertEquals(95, u18.state.intakeAirTempRaw)
+        assertEquals(91, u18.state.engineTempC)
+        assertEquals(131, u18.state.engineTempRaw)
+        assertEquals(1280, u18.state.fuelInjectionTimeUs)
+        assertEquals(1.28, u18.state.fuelInjectionTimeMs!!, 0.001)
+        assertEquals(13.9, u18.state.batteryVoltage!!, 0.01)
+        assertEquals(420, u18.state.engineRunningTime)
+        assertEquals(320, u18.state.fuelInjectionVolume)
+
+        val f19 = ByteArray(20)
+        f19[0] = 0x5A
+        f19[1] = 0x19
+        f19[4] = 92
+        f19[5] = 2
+        f19[8] = 52
+        f19[9] = 58
+        f19[12] = 165.toByte()
+        f19[17] = 4
+        f19[19] = 0xFF.toByte()
+
+        val u19 = JupiterTelemetryDecoder.decode(f19, u18.state) as InboundEvent.TelemetryUpdated
+        assertEquals(92, u19.state.issDurationRaw)
+        assertEquals(2, u19.state.otaStatus)
+        assertEquals(52, u19.state.averageFuelEconomyKmpl)
+        assertEquals(58, u19.state.instantFuelEconomyKmpl)
+        assertEquals(165, u19.state.distanceToEmptyKm)
+        assertEquals(4, u19.state.issCount)
+    }
+}

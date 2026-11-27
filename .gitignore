@@ -1,0 +1,30 @@
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+app/.cxx/
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Local environment / SDK paths
+local.properties
+
+# Android Studio / IDE
+.idea/
+*.iml
+captures/
+.navigation/
+.externalNativeBuild/
+
+# Keystores & secrets
+*.jks
+*.keystore
+keystore.properties
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*~
