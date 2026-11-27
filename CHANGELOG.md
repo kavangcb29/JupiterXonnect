@@ -2,6 +2,18 @@
 
 All notable versions of **JupiterXonnect** starting from the initial phone-verified release.
 
+## [0.2.2] - 2026-11-27 *(Cluster Handshake & GATT Serialization Fix)*
+### Fixed
+- **0x5B 0x4A Keepalive Frame Layout (`JupiterFrameBuilder.kt`):**
+  - Removed erroneous byte-18 checksum from `keepalive0x4A()`; TVS Connect's `sendJupiterMobileData()` (`JUPITER_U566`) sets byte `18` to `0x00` and byte `19` to `0xFF` (`addChecksum = false`).
+  - Matched TVS `BluetoothUtil.getIceBatteryLevel()` `0..5` thresholds (`<10 -> 0`, `<20 -> 1`, `<40 -> 2`, `<60 -> 3`, `<80 -> 4`, `>=80 -> 5`) in byte `2`.
+- **GATT Connect Ordering & Write Synchronization (`ScooterBleTransport.kt`):**
+  - Runs `discoverServices()` immediately upon `STATE_CONNECTED`, negotiates MTU `515` *after* discovery, writes CCCD `ENABLE_NOTIFICATION_VALUE`, and publishes `ConnectionState.CONNECTED` + unlocks writes only after `onDescriptorWrite()` finishes (eliminating `ERROR_GATT_WRITE_REQUEST_BUSY (201)` during descriptor setup).
+  - Awaits `onCharacteristicWrite()` completion via `CompletableDeferred` inside `writeMutex`, inspects characteristic properties (`PROPERTY_WRITE_NO_RESPONSE` vs `PROPERTY_WRITE`) with automatic `WRITE_TYPE_DEFAULT` fallback, and calls `createBond()` if GATT returns status `5` or `15` (insufficient authentication/encryption).
+- **0x5A 0xF1 Cluster Brightness & Connect Timing (`JupiterFrameBuilder.kt`, `RideForegroundService.kt`):**
+  - Fixed `brightness0x5AF1()` to emit `JUPITER_U566` theme-2 bytes (`0x60..0xA0`, `b[3]=7`, `b[5]=0`, `b[9..13]=day,month,year,1,1`) and stopped auto-sending `0x5A 0xF1` on initial connect.
+  - Stopped active BLE scanning before connecting, polled fast (`120 ms`) until GATT readiness instead of stalling `2 s`, and transmitted `0x5B 0x4A` keepalive first before gating HUD/music writes.
+
 ## [0.2.1] - 2026-11-27 *(Live Scooter Test Hotfix)*
 ### Fixed
 - **Crash Immediately After Scooter Connect (`SecurityException: ACCESS_NETWORK_STATE`):** Added `<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />` to `AndroidManifest.xml`, guarded `RideForegroundService.readSignalBucket()` with `runCatching`, and added a `CoroutineExceptionHandler` to the foreground service IO `CoroutineScope` so unexpected worker errors log instead of crashing the process.

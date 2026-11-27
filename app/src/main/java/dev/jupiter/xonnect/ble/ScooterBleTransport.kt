@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -21,20 +22,25 @@ import dev.jupiter.xonnect.protocol.SmartXonnectGatt
 import dev.jupiter.xonnect.state.ConnectionState
 import dev.jupiter.xonnect.state.RideStateStore
 import dev.jupiter.xonnect.state.ScannedScooter
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Drop-proof BLE GATT client for SmartXonnect (`TVSNT0FHB1790` / `JUPITER_U566`).
  *
- * Fixes three known issues from TVS Connect:
- * 1. Serializes every GATT write through a single coroutine [Mutex] (avoids status-133 crashes).
- * 2. Waits for MTU 515 negotiation (with bounded fallback) before calling discoverServices().
- * 3. Always releases `BluetoothGatt.close()` cleanly on disconnect so reconnect never locks up.
+ * Mirrors TVS Connect's proven ordering while eliminating GATT busy/crash hazards:
+ * 1. Discovers services immediately on ACL connect, negotiates MTU 515, enables CCCD notifications,
+ *    and only marks [ConnectionState.CONNECTED] once `onDescriptorWrite()` finishes.
+ * 2. Serializes every GATT write through [writeMutex] AND awaits `onCharacteristicWrite()`
+ *    completion so Android's binder never returns `ERROR_GATT_WRITE_REQUEST_BUSY (201)`.
+ * 3. Adapts write type (`WRITE_TYPE_NO_RESPONSE` vs `WRITE_TYPE_DEFAULT`) to the characteristic's
+ *    declared properties and automatically falls back if rejected.
  */
 class ScooterBleTransport(
     private val context: Context,
@@ -44,6 +50,7 @@ class ScooterBleTransport(
     private val adapter: BluetoothAdapter? get() = btManager?.adapter
     private val mainHandler = Handler(Looper.getMainLooper())
     private val writeMutex = Mutex()
+    private val stateLock = Any()
 
     private val _inboundFrames = MutableSharedFlow<ByteArray>(extraBufferCapacity = 256)
     val inboundFrames: SharedFlow<ByteArray> = _inboundFrames.asSharedFlow()
@@ -55,7 +62,22 @@ class ScooterBleTransport(
     private var writeChar: BluetoothGattCharacteristic? = null
 
     @Volatile
+    private var pendingWriteChar: BluetoothGattCharacteristic? = null
+
+    @Volatile
+    private var pendingNotifyChar: BluetoothGattCharacteristic? = null
+
+    @Volatile
     private var discoveryStarted = false
+
+    @Volatile
+    private var notificationsStarted = false
+
+    @Volatile
+    private var descriptorReady = false
+
+    @Volatile
+    private var pendingWriteDeferred: CompletableDeferred<Int>? = null
 
     @Volatile
     private var manualDisconnect = false
@@ -161,60 +183,208 @@ class ScooterBleTransport(
     }
 
     fun isReadyToWrite(): Boolean =
-        gatt != null && writeChar != null && RideStateStore.state.value.connectionState == ConnectionState.CONNECTED
+        gatt != null && writeChar != null && descriptorReady &&
+            RideStateStore.state.value.connectionState == ConnectionState.CONNECTED
 
+    /**
+     * Thread-safe, callback-synchronized GATT write.
+     * Awaits initial CCCD setup and serializes `onCharacteristicWrite` completion
+     * so Android's BLE stack never drops packets with `ERROR_GATT_WRITE_REQUEST_BUSY (201)`.
+     */
     @SuppressLint("MissingPermission")
     suspend fun write(bytes: ByteArray, label: String = "frame"): Boolean = writeMutex.withLock {
-        val g = gatt
-        val ch = writeChar
-        if (g == null || ch == null) return@withLock false
-
-        // Wait briefly if CONNECTED was just published while service discovery finishes.
-        if (RideStateStore.state.value.connectionState != ConnectionState.CONNECTED) {
+        if (!descriptorReady && gatt != null) {
             val deadline = SystemClock.elapsedRealtime() + 1500L
-            while (writeChar == null && gatt != null && SystemClock.elapsedRealtime() < deadline) {
+            while (!descriptorReady && gatt != null && SystemClock.elapsedRealtime() < deadline) {
                 delay(40)
             }
         }
 
-        val ok = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeCharacteristic(
-                    ch,
-                    bytes,
-                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
-                ) == BluetoothGatt.GATT_SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                ch.value = bytes
-                @Suppress("DEPRECATION")
-                ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                @Suppress("DEPRECATION")
-                g.writeCharacteristic(ch)
-            }
-        }.getOrElse {
-            RideStateStore.log("SYS", "GATT write exception: ${it.message}")
-            false
+        val g = gatt
+        val ch = writeChar
+        if (g == null || ch == null || !descriptorReady) return@withLock false
+
+        val props = ch.properties
+        val supportsNoResp = (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+        val supportsDefault = (props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+        val writeTypes = buildList {
+            if (supportsNoResp) add(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+            if (supportsDefault) add(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            if (isEmpty()) add(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
         }
 
-        if (ok) {
+        var succeeded = false
+        var lastDetail = ""
+        for (writeType in writeTypes) {
+            val attempt = performSingleWrite(g, ch, bytes, writeType)
+            if (attempt.ok) {
+                succeeded = true
+                break
+            }
+            lastDetail = attempt.detail
+            if (attempt.cbStatus == BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION ||
+                attempt.cbStatus == 15 /* GATT_INSUFFICIENT_ENCRYPTION */
+            ) {
+                maybeCreateBond(g.device, "write status=${attempt.cbStatus}")
+            }
+        }
+
+        if (succeeded) {
             RideStateStore.log("TX", label, bytes)
         } else {
-            RideStateStore.log("SYS", "Write failed ($label)")
+            RideStateStore.log("SYS", "Write failed ($label, props=0x${props.toString(16)}: $lastDetail)")
         }
-        ok
+        succeeded
+    }
+
+    private data class WriteAttempt(val ok: Boolean, val cbStatus: Int?, val detail: String)
+
+    @SuppressLint("MissingPermission")
+    private suspend fun performSingleWrite(
+        g: BluetoothGatt,
+        ch: BluetoothGattCharacteristic,
+        bytes: ByteArray,
+        writeType: Int,
+    ): WriteAttempt {
+        val deferred = CompletableDeferred<Int>()
+        pendingWriteDeferred = deferred
+        try {
+            val initCode: Int = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    g.writeCharacteristic(ch, bytes, writeType)
+                } else {
+                    @Suppress("DEPRECATION")
+                    ch.value = bytes
+                    @Suppress("DEPRECATION")
+                    ch.writeType = writeType
+                    @Suppress("DEPRECATION")
+                    if (g.writeCharacteristic(ch)) BluetoothGatt.GATT_SUCCESS else -2
+                }
+            }.getOrElse {
+                return WriteAttempt(false, null, "ex=${it.message}")
+            }
+
+            if (initCode != BluetoothStatusCodes.SUCCESS) {
+                return WriteAttempt(false, null, "type=$writeType initStatus=$initCode")
+            }
+
+            val cbStatus = withTimeoutOrNull(750L) { deferred.await() }
+            return when {
+                cbStatus == BluetoothGatt.GATT_SUCCESS -> WriteAttempt(true, cbStatus, "ok")
+                cbStatus == null && writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE -> {
+                    // Android accepted WRITE_COMMAND cleanly; proceed if controller omits write ack callback.
+                    WriteAttempt(true, null, "no-resp-ack-timeout")
+                }
+                cbStatus == null -> WriteAttempt(false, null, "type=$writeType cb-timeout")
+                else -> WriteAttempt(false, cbStatus, "type=$writeType cbStatus=$cbStatus")
+            }
+        } finally {
+            if (pendingWriteDeferred === deferred) {
+                pendingWriteDeferred = null
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun maybeCreateBond(device: android.bluetooth.BluetoothDevice, reason: String) {
+        val state = runCatching { device.bondState }.getOrDefault(android.bluetooth.BluetoothDevice.BOND_NONE)
+        if (state == android.bluetooth.BluetoothDevice.BOND_NONE) {
+            val req = runCatching { device.createBond() }.getOrDefault(false)
+            RideStateStore.log("SYS", "BLE link auth requested ($reason) -> createBond=$req")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun bondStateName(state: Int): String = when (state) {
+        android.bluetooth.BluetoothDevice.BOND_BONDED -> "BONDED"
+        android.bluetooth.BluetoothDevice.BOND_BONDING -> "BONDING"
+        android.bluetooth.BluetoothDevice.BOND_NONE -> "NONE"
+        else -> "UNKNOWN($state)"
     }
 
     @SuppressLint("MissingPermission")
     private fun closeGatt(g: BluetoothGatt) {
         mainHandler.removeCallbacksAndMessages(null)
-        if (gatt === g) {
-            writeChar = null
-            gatt = null
-            discoveryStarted = false
+        synchronized(stateLock) {
+            if (gatt === g) {
+                writeChar = null
+                pendingWriteChar = null
+                pendingNotifyChar = null
+                discoveryStarted = false
+                notificationsStarted = false
+                descriptorReady = false
+                gatt = null
+            }
         }
+        pendingWriteDeferred?.complete(-1)
+        pendingWriteDeferred = null
         runCatching { g.disconnect() }
         runCatching { g.close() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startEnableNotifications(g: BluetoothGatt) {
+        val nChar: BluetoothGattCharacteristic
+        synchronized(stateLock) {
+            if (gatt !== g || notificationsStarted) return
+            notificationsStarted = true
+            nChar = pendingNotifyChar ?: return
+        }
+
+        val notifyOk = runCatching { g.setCharacteristicNotification(nChar, true) }.getOrDefault(false)
+        val cccd = nChar.getDescriptor(SmartXonnectGatt.CCCD_UUID)
+        if (cccd == null) {
+            completeGattReady(g, cccdOk = notifyOk, reason = "no CCCD (notify=$notifyOk)")
+            return
+        }
+
+        val cccdValue = if ((nChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
+            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        } else {
+            BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+        }
+
+        val cccdStarted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                g.writeDescriptor(cccd, cccdValue) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                cccd.value = cccdValue
+                @Suppress("DEPRECATION")
+                g.writeDescriptor(cccd)
+            }
+        }.getOrDefault(false)
+
+        RideStateStore.log("SYS", "CCCD enable write started=$cccdStarted (notifySet=$notifyOk)")
+        if (cccdStarted) {
+            mainHandler.postDelayed({
+                completeGattReady(g, cccdOk = false, reason = "CCCD timeout fallback")
+            }, 1500L)
+        } else {
+            mainHandler.postDelayed({
+                completeGattReady(g, cccdOk = false, reason = "CCCD write rejected")
+            }, 100L)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun completeGattReady(g: BluetoothGatt, cccdOk: Boolean, reason: String) {
+        val wChar: BluetoothGattCharacteristic
+        synchronized(stateLock) {
+            if (gatt !== g || descriptorReady) return
+            wChar = pendingWriteChar ?: return
+            descriptorReady = true
+            writeChar = wChar
+        }
+        val bond = runCatching { bondStateName(g.device.bondState) }.getOrDefault("?")
+        RideStateStore.setConnection(
+            ConnectionState.CONNECTED,
+            note = if (cccdOk) "Connected (GATT ready)" else "Connected ($reason)",
+        )
+        RideStateStore.log(
+            "SYS",
+            "SmartXonnect GATT ready ($reason, bond=$bond, writeProps=0x${wChar.properties.toString(16)})",
+        )
     }
 
     @SuppressLint("MissingPermission")
@@ -225,15 +395,22 @@ class ScooterBleTransport(
                 return
             }
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                RideStateStore.log("SYS", "GATT connected, requesting MTU ${SmartXonnectGatt.TARGET_MTU}")
-                val mtuReq = runCatching { g.requestMtu(SmartXonnectGatt.TARGET_MTU) }.getOrDefault(false)
-                // Fallback if OEM BLE stack drops onMtuChanged
-                mainHandler.postDelayed({
-                    if (!discoveryStarted && gatt === g) {
+                val bond = runCatching { bondStateName(g.device.bondState) }.getOrDefault("?")
+                RideStateStore.log("SYS", "GATT connected (bond=$bond), discovering services...")
+                // Match TVS Connect: run discoverServices() first, then requestMtu() after discovery.
+                mainHandler.post {
+                    synchronized(stateLock) {
+                        if (gatt !== g || discoveryStarted) return@post
                         discoveryStarted = true
-                        g.discoverServices()
                     }
-                }, if (mtuReq) 1500L else 150L)
+                    val ok = runCatching { g.discoverServices() }.getOrDefault(false)
+                    if (!ok) {
+                        RideStateStore.log("SYS", "discoverServices() immediate start failed, retrying...")
+                        mainHandler.postDelayed({
+                            if (gatt === g) runCatching { g.discoverServices() }
+                        }, 300L)
+                    }
+                }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 val wasManual = manualDisconnect
                 closeGatt(g)
@@ -241,16 +418,6 @@ class ScooterBleTransport(
                 if (!wasManual) {
                     onUnexpectedDrop(status)
                 }
-            }
-        }
-
-        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            if (gatt !== g) return
-            RideStateStore.setLinkMetrics(mtu = mtu)
-            RideStateStore.log("SYS", "MTU negotiated: $mtu (status=$status)")
-            if (!discoveryStarted) {
-                discoveryStarted = true
-                g.discoverServices()
             }
         }
 
@@ -274,27 +441,63 @@ class ScooterBleTransport(
             val nChar = resolvedService?.getCharacteristic(SmartXonnectGatt.NOTIFY_CHAR_UUID)
 
             if (wChar == null || nChar == null) {
-                RideStateStore.log("SYS", "SmartXonnect write/notify characteristics not found!")
+                RideStateStore.log("SYS", "SmartXonnect write/notify characteristics not found (svcs=${g.services.size})")
                 closeGatt(g)
                 RideStateStore.setConnection(ConnectionState.DISCONNECTED, note = "Unsupported BLE device")
                 return
             }
 
-            writeChar = wChar
-            val notifyOk = g.setCharacteristicNotification(nChar, true)
-            val cccd = nChar.getDescriptor(SmartXonnectGatt.CCCD_UUID)
-            if (cccd != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                } else {
-                    @Suppress("DEPRECATION")
-                    cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    @Suppress("DEPRECATION")
-                    g.writeDescriptor(cccd)
-                }
+            synchronized(stateLock) {
+                pendingWriteChar = wChar
+                pendingNotifyChar = nChar
+                notificationsStarted = false
             }
-            RideStateStore.setConnection(ConnectionState.CONNECTED, note = "Connected (GATT ready)")
-            RideStateStore.log("SYS", "SmartXonnect GATT ready (notify=$notifyOk)")
+
+            RideStateStore.log(
+                "SYS",
+                "Resolved ${resolvedService.uuid} (exact=${exactService != null}), " +
+                    "wProps=0x${wChar.properties.toString(16)}, nProps=0x${nChar.properties.toString(16)}; " +
+                    "requesting MTU ${SmartXonnectGatt.TARGET_MTU}",
+            )
+            val mtuReq = runCatching { g.requestMtu(SmartXonnectGatt.TARGET_MTU) }.getOrDefault(false)
+            mainHandler.postDelayed({
+                startEnableNotifications(g)
+            }, if (mtuReq) 900L else 50L)
+        }
+
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            if (gatt !== g) return
+            RideStateStore.setLinkMetrics(mtu = mtu)
+            RideStateStore.log("SYS", "MTU negotiated: $mtu (status=$status)")
+            startEnableNotifications(g)
+        }
+
+        override fun onDescriptorWrite(
+            g: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
+            if (gatt !== g) return
+            if (descriptor.uuid == SmartXonnectGatt.CCCD_UUID) {
+                RideStateStore.log("SYS", "CCCD write completed status=$status")
+                if (status == BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION || status == 15) {
+                    maybeCreateBond(g.device, "CCCD status=$status")
+                }
+                completeGattReady(
+                    g,
+                    cccdOk = (status == BluetoothGatt.GATT_SUCCESS),
+                    reason = "CCCD status=$status",
+                )
+            }
+        }
+
+        override fun onCharacteristicWrite(
+            g: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            if (gatt !== g) return
+            pendingWriteDeferred?.complete(status)
         }
 
         override fun onCharacteristicChanged(

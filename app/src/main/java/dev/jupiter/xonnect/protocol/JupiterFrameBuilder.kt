@@ -45,7 +45,15 @@ object JupiterFrameBuilder {
         val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
         val hour12 = cal.get(Calendar.HOUR).let { if (it == 0) 12 else it }
         val amPm = if (cal.get(Calendar.AM_PM) == Calendar.PM) 1 else 0
-        val batteryBucket = ceil(batteryPercent.coerceIn(1, 100) / 25.0).toInt().coerceIn(1, 4)
+        // Match TVS BluetoothUtil.getIceBatteryLevel() buckets (0..5)
+        val batteryBucket = when {
+            batteryPercent < 10 -> 0
+            batteryPercent < 20 -> 1
+            batteryPercent < 40 -> 2
+            batteryPercent < 60 -> 3
+            batteryPercent < 80 -> 4
+            else -> 5
+        }
         val signalNibble = signalLevel.coerceIn(0, 5)
         val tempByte = ((ambientTempC ?: 0) + 40).coerceIn(-128, 127)
 
@@ -68,7 +76,9 @@ object JupiterFrameBuilder {
         b[15] = 0x00
         b[16] = 0x00 // Jupiter uses 0x00 here
         b[17] = if (findMe) 0x01 else 0x00
-        return applyChecksum(b)
+        b[18] = 0x00 // JUPITER_U566 uses 0x00 padding at byte 18, no checksum
+        b[19] = END_BYTE
+        return b
     }
 
     /**
@@ -155,21 +165,29 @@ object JupiterFrameBuilder {
 
     /**
      * `0x5A 0xF1` cluster brightness (level 1..5).
+     * Matches TVS `BlePacketsProvider.sendVehicleControl` for `JUPITER_U566` (theme 2).
      */
     fun brightness0x5AF1(level: Int, nowMillis: Long = System.currentTimeMillis()): ByteArray {
         val clamped = level.coerceIn(1, 5)
         val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val illuminationByte = when (clamped) {
+            1 -> 0x60
+            2 -> 0x70
+            3 -> 0x80
+            4 -> 0x90
+            else -> 0xA0
+        }
         val b = ByteArray(FRAME_SIZE)
         b[0] = OutboundPacketId.START_CONTROL.toByte()
         b[1] = OutboundPacketId.VEHICLE_CONTROL_BRIGHTNESS.toByte()
-        b[2] = (if (clamped == 1) 1 else clamped * 2).toByte()
-        b[3] = 9
-        b[5] = 2
+        b[2] = illuminationByte.toByte()
+        b[3] = 0x07 // JUPITER_U566 value
+        b[5] = 0x00
         b[9] = cal.get(Calendar.DAY_OF_MONTH).toByte()
-        b[11] = cal.get(Calendar.MONTH).toByte() // 0-based
-        b[13] = (cal.get(Calendar.YEAR) and 0xFF).toByte()
-        b[15] = 1
-        b[16] = 0x01
+        b[10] = cal.get(Calendar.MONTH).toByte() // 0-based
+        b[11] = (cal.get(Calendar.YEAR) and 0xFF).toByte()
+        b[12] = 0x01
+        b[13] = 0x01
         b[19] = END_BYTE
         return b
     }

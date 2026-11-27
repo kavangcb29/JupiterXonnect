@@ -15,7 +15,7 @@ class JupiterProtocolTest {
     }
 
     @Test
-    fun `keepalive 0x4A carries valid byte-18 checksum and terminator`() {
+    fun `keepalive 0x4A matches TVS JUPITER_U566 layout without checksum at byte 18`() {
         val frame = JupiterFrameBuilder.keepalive0x4A(
             signalLevel = 4,
             batteryPercent = 82,
@@ -26,11 +26,26 @@ class JupiterProtocolTest {
         assertEquals(20, frame.size)
         assertEquals(0x5B, frame[0].toInt() and 0xFF)
         assertEquals(0x4A, frame[1].toInt() and 0xFF)
+        // signal=4, battery 82% -> iceBatteryLevel=5 -> 0x45
+        assertEquals(0x45, frame[2].toInt() and 0xFF)
+        assertEquals(68, frame[4].toInt() and 0xFF) // 28C + 40
         assertEquals(0x01, frame[17].toInt() and 0xFF)
+        assertEquals(0x00, frame[18].toInt() and 0xFF)
         assertEquals(0xFF, frame[19].toInt() and 0xFF)
+    }
 
-        val sum18 = (0 until 18).sumOf { frame[it].toInt() and 0xFF }
-        assertEquals((255 - (sum18 % 256)) and 0xFF, frame[18].toInt() and 0xFF)
+    @Test
+    fun `brightness 0x5A 0xF1 uses JUPITER_U566 theme-2 illumination bytes`() {
+        val frame = JupiterFrameBuilder.brightness0x5AF1(level = 4, nowMillis = 1795275057376L)
+        assertEquals(20, frame.size)
+        assertEquals(0x5A, frame[0].toInt() and 0xFF)
+        assertEquals(0xF1, frame[1].toInt() and 0xFF)
+        assertEquals(0x90, frame[2].toInt() and 0xFF)
+        assertEquals(0x07, frame[3].toInt() and 0xFF)
+        assertEquals(0x00, frame[5].toInt() and 0xFF)
+        assertEquals(0x01, frame[12].toInt() and 0xFF)
+        assertEquals(0x01, frame[13].toInt() and 0xFF)
+        assertEquals(0xFF, frame[19].toInt() and 0xFF)
     }
 
     @Test

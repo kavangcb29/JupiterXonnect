@@ -242,6 +242,7 @@ class RideForegroundService : Service() {
         reconnectJob?.cancel()
         initialGreetSent = false
         silenceGap.reset()
+        transport.stopScan()
         acquireWakeLock()
 
         RideStateStore.updateSettings(this) {
@@ -322,16 +323,8 @@ class RideForegroundService : Service() {
             while (isActive) {
                 if (transport.isReadyToWrite()) {
                     if (!initialGreetSent) {
-                        initialGreetSent = true
                         openRideCsv()
                         updateNotification("Connected to ${RideStateStore.state.value.connectedName ?: "Jupiter 125"}")
-                        val s = RideStateStore.state.value.settings
-                        if (s.riderName.isNotBlank()) {
-                            transport.write(JupiterFrameBuilder.riderName0x52(s.riderName), "Greeting")
-                            delay(100)
-                        }
-                        transport.write(JupiterFrameBuilder.brightness0x5AF1(s.brightnessLevel), "Brightness")
-                        delay(100)
                     }
 
                     val ping = JupiterFrameBuilder.keepalive0x4A(
@@ -339,7 +332,20 @@ class RideForegroundService : Service() {
                         batteryPercent = readBatteryPercent(),
                         findMe = RideStateStore.state.value.settings.findMyScooter,
                     )
-                    transport.write(ping, "Keepalive 0x4A")
+                    val pingOk = transport.write(ping, "Keepalive 0x4A")
+                    if (!pingOk) {
+                        RideStateStore.log("SYS", "Keepalive 0x4A write rejected by GATT")
+                    }
+
+                    if (!initialGreetSent) {
+                        initialGreetSent = true
+                        val s = RideStateStore.state.value.settings
+                        if (s.riderName.isNotBlank()) {
+                            delay(150)
+                            transport.write(JupiterFrameBuilder.riderName0x52(s.riderName), "Greeting")
+                        }
+                    }
+
                     if (ticks % 7 == 0) transport.readRssi()
                     ticks++
                 }
@@ -347,7 +353,7 @@ class RideForegroundService : Service() {
                 silenceGap.checkCoalescedSingleTap()?.let { g ->
                     RideStateStore.setLastGesture(g.label)
                 }
-                delay(2_000L)
+                delay(if (transport.isReadyToWrite()) 2_000L else 120L)
             }
         }
 
@@ -355,7 +361,7 @@ class RideForegroundService : Service() {
         hudJob = scope.launch {
             var tick = 0
             while (isActive) {
-                if (transport.isReadyToWrite()) {
+                if (transport.isReadyToWrite() && initialGreetSent) {
                     val state = RideStateStore.state.value
                     val nav = state.activeNav
                     val music = state.nowPlaying
