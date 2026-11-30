@@ -42,11 +42,29 @@ Inside **JupiterXonnect -> Connect**, grant all 4 readiness checks for reliable 
 
 ## Tabs
 
-- **Ride:** Primary speed/RPM/fuel/battery/odometer/Trip F/DTE/AFE tiles, live active ride cost/throttle/temperature summary, refuel jump alert banner, incoming call & quick auto-SMS card, Now Playing bridge, Navigation HUD bridge, and Gemini trigger test.
-- **Trips:** Persistent SQLite ride history (cost, max throttle, engine condition, engine & intake temperatures, expandable full ECU details, star/rename/delete, CSV export) + Full-to-Full fuel fill-up tracker (`km/L` & `Rs/km`).
+- **Ride:** Primary speed/RPM/fuel/battery/odometer/Trip F/DTE/AFE tiles, live active ride cost/throttle/temperature summary, quick **Connect Now** reconnect button, refuel jump alert banner, incoming call (Cellular & VoIP) & quick auto-SMS card, Now Playing bridge, Navigation HUD bridge (turn/total distance/ETA + cues), and Gemini trigger test.
+- **Trips:** Persistent SQLite ride history (`jupiter_xonnect.db` v3 — live ECU trip-IFE mileage & cost `Rs`/`Rs/km`, cumulative cluster AFE, max throttle, engine condition, engine & intake temperatures, expandable ECU details, photo attachments, star/rename/delete, CSV export) + Full-to-Full fuel fill-up tracker and **Fuelio CSV/Folder/Backup `.zip`** sync.
 - **ECU:** Full `0x10`/`0x11`/`0x18`/`0x19` engine, fuel injection, iSS, fault/blink code, and `0x11[17]` Capture Screenshot PNG export (`Load Sample ECU` & `Capture & Share`).
-- **Connect:** Anti-disconnect, Call Control, and Quick Auto-SMS readiness checks + unfiltered nearby BLE scanner.
+- **Connect:** Anti-disconnect, Call Control, and Quick Auto-SMS readiness checks + `Connect Now` + unfiltered nearby BLE scanner.
 - **Controls:** Auto-reconnect, navigation mirroring, music frame mode, Gemini voice switch routing, handlebar call accept/reject & quick auto-SMS template, default fuel price, Find My Scooter (`0x4A[17]`), cluster brightness (`0x5A 0xF1`), custom rider greeting (`0x5B 0x52`), and real-time TX/RX `Live BLE Frame Log`.
+
+---
+
+## Version Summary (`v0.1.0` -> `v0.3.7`)
+
+| Version | Highlights |
+| --- | --- |
+| **`v0.3.7`** | Automatic startup CSV trip-IFE recalculation (`updateRideFuelMetrics`) updating prior saved rides cleanly |
+| **`v0.3.6`** | Trip fuel & cost calculated from live ECU **trip IFE** average (`avgIfeKmpl`, DB v3) instead of older cluster `AFE` |
+| **`v0.3.5`** | VoIP `CallStyle` notification Pick/Cut (`Answer`/`Decline`/`Hang-up`) + **Voice Assist** switch call Pick/Cut routing |
+| **`v0.3.4`** | Fixed ~67s BLE reconnect gaps (`reconnectAttempt` reset), added 15s/10s/16s BLE watchdogs + richer turn cues |
+| **`v0.3.3`** | Filtered Truecaller SMS out of call alerts, combined key-off stops into one session/CSV, fixed `0x62`/`0x63`/`0x60` music & lockscreen Gemini bridge |
+| **`v0.3.2`** | Expanded maneuver/distance parsing, `0x10[12]` `& 0x0F` switch masking, `0x11[4]` service flag & fuel nibble handling |
+| **`v0.3.1`** | Fixed Maps distance/ETA ICU whitespace parsing (`RemoteViews`), added **Connect Now** & Fuelio CSV/photos/`.zip` sync |
+| **`v0.3.0`** | Handlebar call control (`TelecomManager`), Quick Auto-SMS, Full-to-Full fuel tracker & local SQLite ride analytics |
+| **`v0.2.2`** | Fixed `0x5B 0x4A` keepalive layout (`JUPITER_U566`) and serialized GATT discovery/MTU/CCCD writes |
+| **`v0.2.0 – v0.2.1`** | Full ECU diagnostics (`0x18`/`0x19`), `0x11[17]` Capture Snapshot PNG export, Gemini lockscreen wake & `1 Hz` silence-gap gate |
+| **`v0.1.0 – v0.1.1`** | Initial BLE HUD, universal turn-by-turn nav, Apple Music/Spotify/YT Music bridge & Media3 fallback |
 
 ---
 
@@ -66,9 +84,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 More documentation:
-- [docs/PROTOCOL.md](docs/PROTOCOL.md) — SmartXonnect `JUPITER_U566` byte maps, scaling formulas, and `captureScreenshot` details
-- [docs/ROADMAP.md](docs/ROADMAP.md) — Upcoming versions (`v0.3.0+`)
-- [CHANGELOG.md](CHANGELOG.md) — Version history from `v0.1.0` onward
+- [docs/PROTOCOL.md](docs/PROTOCOL.md) — SmartXonnect `JUPITER_U566` byte maps, scaling formulas, observed `0x18`/`0x11` behavior, and `captureScreenshot` details
+- [docs/ROADMAP.md](docs/ROADMAP.md) — Implemented milestones (`v0.1.0 -> v0.3.7`) and upcoming `v0.3.8+` / `v0.4.0` work
+- [CHANGELOG.md](CHANGELOG.md) — Complete release history from `v0.1.0` through `v0.3.7`
 
 ## Safety Boundaries
 - Never modifies or flashes OEM instrument cluster firmware.

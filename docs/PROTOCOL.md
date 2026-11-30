@@ -1,6 +1,6 @@
 # SmartXonnect `JUPITER_U566` BLE Protocol Reference
 
-Derived from static DEX verification of `com.tvsm.connect` **v8.14.3** (`JupiterSpeedOMeter1..4`, `JupiterClusterDataReceiver`, `JupiterMobileToCluster`, `BlePacketsProvider`) and live scooter captures from a **2025 TVS Jupiter 125 SmartXonnect** (`TVSHD0FHB1790` / `TVSNT0FHB1790`, `vehicleId=22`, `vehicleModel=163`, `speedoSWVersion=1`, `theme=2`, `~1 Hz` telemetry cadence).
+Derived from static DEX verification of `com.tvsm.connect` **v8.14.3** (`JupiterSpeedOMeter1..4`, `JupiterClusterDataReceiver`, `JupiterMobileToCluster`, `BlePacketsProvider`) and live scooter captures from a **2025 TVS Jupiter 125 SmartXonnect** (`TVSHD0FHB1790` / `TVSNT0FHB1790`, `vehicleId=22`, `vehicleModel=163`, `speedoSWVersion=1`, `theme=2`, observed `6.6–15.1 Hz` combined interleaved telemetry cadence).
 
 ---
 
@@ -43,7 +43,7 @@ Validation accepts start bytes `0x5A`, `0x9B`, or `0x5B` with length `20` and `r
 | --- | --- | --- | --- |
 | `2` | 1 | Fuel sensor failure | Non-zero = fault |
 | `3` | 1 | Vehicle state 1 | Bitfield |
-| `4` | 1 | Service reminder | Non-zero = service due |
+| `4` | 1 | Service reminder | `1` = service due (`2` transmitted routinely during healthy rides) |
 | `6` | 1 | `vehicleState2` / `iSS` | Bit 7 (`0x80`) reflects Idle Start-Stop active flag (`issHighLow`) |
 | `7` | 1 | Speedo SW version | `1` on current `JUPITER_U566` |
 | `8` | 1 | MIL blink code | ECU fault flash count (`0` when clean) |
@@ -73,6 +73,8 @@ In TVS Connect v8.14.3 (`N360ClusterDataReceiver.captureScreenshot()` and `N251C
 | `14..15` | 2 | ECU distance traveled | UInt16 BE |
 | `16..17` | 2 | Fuel injection volume | UInt16 BE |
 
+> **Observed `JUPITER_U566` `0x18` notes:** On live rides (`TVSHD0FHB1790`), `accum_inj` (`0..8640`), `engineTemp`, `intakeTemp`, and `batteryVoltage` update actively (`7.0 V` capacitor-decay rows appear at key-off when `speed=0, rpm=0`), while `engineLoad`, `MAP`, `baro`, `injTimeUs`, and `injVolume` transmit `0`.
+
 ### `0x19` Economy & Idle Start-Stop (`JupiterSpeedOMeter3`)
 | Offset (0-based) | Length | Field | Scaling / Notes |
 | --- | --- | --- | --- |
@@ -95,8 +97,8 @@ In TVS Connect v8.14.3 (`N360ClusterDataReceiver.captureScreenshot()` and `N251C
 | Keepalive + Time + Overspeed + Find Me | `0x5B 0x4A ... 0xFF` | Byte 2 = `(signal << 4) \| iceBattery(0..5)`, byte 3 = overspeed (`120`), bytes 6..9 = 12h clock+AM/PM, byte 17 = Find-Me (`1`), byte 18 = `0x00` padding (no checksum on `JUPITER_U566`), byte 19 = `0xFF` |
 | Nav Control | `0x5A 0x4E ... 0xFF` | Big-endian turn dist (`2..3`), ETA (`4..5`), remaining (`6..8`), pictogram (`9`), rows (`10`), active (`11`); no checksum |
 | Nav Text | `0x5B 0x4F <17B> 0xFF` | Sanitized UTF-8, `0x00`-padded, no checksum |
-| Music / Custom Text Rows | `0x5B 0x4C` / `0x5B 0x63` | 17-byte row 1 & row 2 text channels |
-| Native Media Metadata *(Experimental)* | `0x5B 0x60/61/62/65` | `0x60` play/pause, `0x61`/`0x62`/`0x65` `[5B, id, <=16B, FF, 00...]` |
+| Music / Media Text Rows | `0x5B 0x62` / `0x5B 0x63` | 17-byte `0x00`-padded UTF-8 track title (`0x62`) & artist (`0x63`), trailing `0xFF` (`0x5B 0x4C` also available as legacy text row 1) |
+| Music Play/Pause & Album | `0x5B 0x60` / `0x5B 0x61` / `0x5B 0x65` | `0x60` sets `b[3]` (`0` play, `1` pause, `4` stop) & `b[7]` stream volume `0..100`; `0x61` album (`[0x5B, 0x61, <=17B 0x00-padded, 0xFF]`); `0x65` Raider artist |
 | Cluster Greeting | `0x5B 0x52 <17B> 0xFF` | Rider welcome string |
 | Caller ID (`JUPITER_U566` + legacy) | `0x5B 0x43 ... 0xFF` | Single 20-byte sanitized display frame (empty clears banner); 21-byte 3-packet (`0x01`/`0x03`/`0x02`) legacy builder also included |
 | Cluster Brightness | `0x5A 0xF1 ... 0xFF` | Theme-2 `JUPITER_U566`: levels `1..5` -> `0x60, 0x70, 0x80, 0x90, 0xA0` at byte 2, byte 3 = `7`, date at bytes 9..11, `[12]=1, [13]=1`; only sent on user adjustment |
