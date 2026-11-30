@@ -45,6 +45,9 @@ object OutboundPacketId {
     const val RIDER_NAME: Int = 0x52
     const val SMS: Int = 0x53
     const val PLAY_PAUSE_STATE: Int = 0x60
+    const val MEDIA_ALBUM: Int = 0x61
+    const val MEDIA_TRACK_TITLE: Int = 0x62
+    const val MEDIA_ARTIST: Int = 0x63
     const val MEDIA_TITLE_OR_ALBUM: Int = 0x61
     const val MEDIA_ARTIST_ALT: Int = 0x62
     const val TEXT_ROW_2: Int = 0x63

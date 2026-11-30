@@ -29,9 +29,39 @@ class JupiterProtocolTest {
         // signal=4, battery 82% -> iceBatteryLevel=5 -> 0x45
         assertEquals(0x45, frame[2].toInt() and 0xFF)
         assertEquals(68, frame[4].toInt() and 0xFF) // 28C + 40
+        assertEquals(0x00, frame[16].toInt() and 0xFF)
         assertEquals(0x01, frame[17].toInt() and 0xFF)
         assertEquals(0x00, frame[18].toInt() and 0xFF)
         assertEquals(0xFF, frame[19].toInt() and 0xFF)
+
+        val dndCleared = JupiterFrameBuilder.keepalive0x4A(voiceAssistEnabled = true)
+        assertEquals(0x00, dndCleared[16].toInt() and 0x01)
+    }
+
+    @Test
+    fun `jupiter music packets 0x62 title, 0x63 artist, and 0x60 play-pause match TVS BleMusicDataSourceImpl`() {
+        val title = JupiterFrameBuilder.musicTitle0x62("Blinding Lights")
+        assertEquals(0x5B, title[0].toInt() and 0xFF)
+        assertEquals(0x62, title[1].toInt() and 0xFF)
+        assertEquals(0xFF, title[19].toInt() and 0xFF)
+        assertEquals("Blinding Lights", title.copyOfRange(2, 19).toString(Charsets.UTF_8).trimEnd('\u0000'))
+
+        val artist = JupiterFrameBuilder.musicArtist0x63("The Weeknd")
+        assertEquals(0x5B, artist[0].toInt() and 0xFF)
+        assertEquals(0x63, artist[1].toInt() and 0xFF)
+        assertEquals(0xFF, artist[19].toInt() and 0xFF)
+
+        val playing = JupiterFrameBuilder.playPauseState0x60(isPlaying = true, volumePercent = 72)
+        assertEquals(0x5B, playing[0].toInt() and 0xFF)
+        assertEquals(0x60, playing[1].toInt() and 0xFF)
+        assertEquals(0x00, playing[3].toInt() and 0xFF) // Play = 0
+        assertEquals(72, playing[7].toInt() and 0xFF)
+        assertEquals(0xFF, playing[19].toInt() and 0xFF)
+
+        val paused = JupiterFrameBuilder.playPauseState0x60(isPlaying = false, volumePercent = 48)
+        assertEquals(0x01, paused[3].toInt() and 0xFF) // Pause = 1
+        assertEquals(48, paused[7].toInt() and 0xFF)
+        assertEquals(0xFF, paused[19].toInt() and 0xFF)
     }
 
     @Test
@@ -112,6 +142,20 @@ class JupiterProtocolTest {
         assertEquals(2.6, up.state.tripFKm!!, 0.01)
         assertEquals(3600, up.state.engineRpm)
         assertEquals(ClusterSwitchAction.VOICE_ASSIST, up.switchAction)
+
+        // Ignition high bits (0x20 / 0x80) combined with low-nibble switch actions (1..4)
+        val cases = listOf(
+            0x21 to ClusterSwitchAction.CALL_ACCEPT,
+            0x82 to ClusterSwitchAction.CALL_REJECT,
+            0x23 to ClusterSwitchAction.CALL_REJECT_SMS,
+            0x84 to ClusterSwitchAction.VOICE_ASSIST,
+        )
+        cases.forEach { (byteVal, expectedAction) ->
+            val f = raw.copyOf().apply { this[12] = byteVal.toByte() }
+            val parsed = JupiterTelemetryDecoder.decode(f, JupiterTelemetryState()) as InboundEvent.TelemetryUpdated
+            assertEquals("Expected ignitionOn for 0x${byteVal.toString(16)}", true, parsed.state.ignitionOn)
+            assertEquals(expectedAction, parsed.switchAction)
+        }
     }
 
     @Test
@@ -134,7 +178,7 @@ class JupiterProtocolTest {
         assertNotNull(evt)
         assertEquals(163, evt!!.state.vehicleModelId)
         assertEquals(1, evt.state.speedoSwVersion)
-        assertTrue(evt.state.serviceReminderDue)
+        assertFalse(evt.state.serviceReminderDue)
         assertTrue(evt.state.issActive)
         assertTrue(evt.state.milCheckEngineOn)
         assertEquals(12, evt.state.milBlinkCode)
@@ -145,6 +189,11 @@ class JupiterProtocolTest {
         // Holding byte 17 = 1 on next frame should not re-trigger repeatedly
         val evtRepeat = JupiterTelemetryDecoder.decode(raw, evt.state) as? InboundEvent.TelemetryUpdated
         assertFalse(evtRepeat!!.screenshotRequested)
+
+        // Byte 4 == 1 indicates an active Service Due reminder
+        val dueRaw = raw.copyOf().apply { this[4] = 1 }
+        val evtDue = JupiterTelemetryDecoder.decode(dueRaw, evt.state) as? InboundEvent.TelemetryUpdated
+        assertTrue(evtDue!!.state.serviceReminderDue)
     }
 
     @Test

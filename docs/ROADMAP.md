@@ -1,8 +1,12 @@
 # Roadmap
 
-## v0.3.0 — Rider Communications & Configurable Alerts
+## v0.3.0 — Rider Communications, Full-to-Full Fuel & Persistent Ride Analytics *(Implemented)*
+- **Caller ID (`0x5B 0x43`), Handlebar Call Control & Quick Auto-SMS:** Accepts, rejects, or rejects with customizable SMS via `0x10[12]` switch codes `1/2/3`.
+- **Full-to-Full Fuel Cost/km & Refuel Detector:** Exact `km/L` and `Rs/km` calculator with partial-fill chaining and stationary fuel-bar jump prompts.
+- **Persistent Local Ride History (`jupiter_xonnect.db`):** Tracks cost, max/avg throttle %, engine condition, engine & intake temperatures, and full ECU telemetry per ride.
+
+## v0.3.1 — Overspeed Slider & Parked Pin
 - **Overspeed Slider (`0x4A[3]`):** User-configurable speed warning limit (`40–120 km/h`) in **Controls**.
-- **Caller ID (`0x5B 0x43`) & Messaging Ticker (`0x4C` / `0x63`):** Show incoming call name/number and pinned WhatsApp/SMS notifications on idle text rows.
 - **Parked GPS Pin & Battery/Fuel TTS Alerts:** Record last known park coordinates on BLE disconnect and warn on `< 12.1V` cranking voltage or fuel reserve.
 
 ## v0.4.0 — Owner-Tested `U566` Hardware Verification & Calibration

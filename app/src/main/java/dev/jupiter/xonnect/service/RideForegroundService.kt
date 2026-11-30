@@ -1,5 +1,6 @@
 package dev.jupiter.xonnect.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,18 +9,25 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import dev.jupiter.xonnect.R
 import dev.jupiter.xonnect.ble.ScooterBleTransport
 import dev.jupiter.xonnect.ble.SilenceGapDetector
 import dev.jupiter.xonnect.bridges.AssistantAndMediaDispatcher
+import dev.jupiter.xonnect.bridges.CallAndSmsManager
+import dev.jupiter.xonnect.bridges.CallPhase
 import dev.jupiter.xonnect.bridges.RideNotificationListener
 import dev.jupiter.xonnect.bridges.RideSnapshotExporter
+import dev.jupiter.xonnect.data.ActiveRideAccumulator
+import dev.jupiter.xonnect.data.RefuelJumpDetector
 import dev.jupiter.xonnect.protocol.ClusterSwitchAction
 import dev.jupiter.xonnect.protocol.InboundEvent
 import dev.jupiter.xonnect.protocol.JupiterFrameBuilder
@@ -28,6 +36,7 @@ import dev.jupiter.xonnect.protocol.JupiterTelemetryState
 import dev.jupiter.xonnect.protocol.JupiterTextSanitizer
 import dev.jupiter.xonnect.protocol.OutboundPacketId
 import dev.jupiter.xonnect.state.ConnectionState
+import dev.jupiter.xonnect.state.DialerNotificationObserver
 import dev.jupiter.xonnect.state.RideStateStore
 import dev.jupiter.xonnect.ui.MainActivity
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -55,8 +64,10 @@ class RideForegroundService : Service() {
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
     private lateinit var transport: ScooterBleTransport
+    private lateinit var callAndSmsManager: CallAndSmsManager
     private lateinit var dispatcher: AssistantAndMediaDispatcher
     private val silenceGap = SilenceGapDetector()
+    private val refuelDetector = RefuelJumpDetector()
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var collectorJob: Job? = null
@@ -64,35 +75,97 @@ class RideForegroundService : Service() {
     private var hudJob: Job? = null
     private var reconnectJob: Job? = null
 
-    private var lastSwitchByte: Int = 0
+    private var lastSwitchActionCode: Int = 0
+    @Volatile
     private var reconnectAttempt: Int = 0
+    @Volatile
     private var manualDisconnect: Boolean = false
+    @Volatile
     private var initialGreetSent: Boolean = false
+    private var callerBannerShownOnCluster: Boolean = false
     private var musicTickIndex: Int = 0
     private var lastTrackKey: String = ""
+    private val csvLock = Any()
     private var csvWriter: FileWriter? = null
+    private var currentCsvPath: String = ""
+    @Volatile
+    private var lastInboundFrameElapsedMs: Long = 0L
+    @Volatile
+    private var rxWatchdogNudged: Boolean = false
+    private var activeRide: ActiveRideAccumulator? = null
+    private var lastRideCheckpointAtMs: Long = 0L
+    private var foregroundStarted: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
         RideStateStore.loadPrefs(this)
-        RideStateStore.setNotificationAccessEnabled(RideNotificationListener.isAccessEnabled(this))
+        RideStateStore.refreshSystemReadiness(this, RideNotificationListener.isAccessEnabled(this))
         createNotificationChannel()
-        try {
-            startForeground(NOTIF_ID, buildNotification("JupiterXonnect idle"))
-        } catch (se: SecurityException) {
-            RideStateStore.log("SYS", "Missing BLE permission for foreground service: ${se.message}")
-            stopSelf()
-            return
+        scope.launch {
+            val imported = dev.jupiter.xonnect.data.FuelioSyncManager.importLegacyRideCsvLogs(applicationContext)
+            if (imported > 0) {
+                RideStateStore.reloadFromDatabase(applicationContext)
+            }
         }
 
-        dispatcher = AssistantAndMediaDispatcher(applicationContext)
+        callAndSmsManager = CallAndSmsManager(applicationContext)
+        callAndSmsManager.start()
+        RideStateStore.setDialerObserver(object : DialerNotificationObserver {
+            override fun onPosted(
+                title: String?,
+                text: String?,
+                subText: String?,
+                isExplicitCategoryCall: Boolean,
+                hasCallActions: Boolean,
+                actions: dev.jupiter.xonnect.bridges.CallNotificationActions?,
+            ) {
+                callAndSmsManager.onDialerNotificationPosted(
+                    title = title,
+                    text = text,
+                    subText = subText,
+                    isExplicitCategoryCall = isExplicitCategoryCall,
+                    hasCallActions = hasCallActions,
+                    actions = actions,
+                )
+            }
+
+            override fun onRemoved() {
+                callAndSmsManager.onDialerNotificationRemoved()
+            }
+        })
+
+        dispatcher = AssistantAndMediaDispatcher(applicationContext, callAndSmsManager)
         transport = ScooterBleTransport(applicationContext) { status ->
             onUnexpectedDisconnect(status)
         }
         startInboundCollector()
+
+        val hasBleConnect = ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasBleConnect) {
+            try {
+                startForeground(NOTIF_ID, buildNotification("JupiterXonnect idle"))
+                foregroundStarted = true
+            } catch (se: SecurityException) {
+                foregroundStarted = false
+                RideStateStore.log("SYS", "Foreground service deferred until BLE permission granted: ${se.message}")
+            }
+        } else {
+            RideStateStore.log("SYS", "Running in preview mode until Bluetooth permission is granted")
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!foregroundStarted &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching {
+                startForeground(NOTIF_ID, buildNotification("JupiterXonnect idle"))
+                foregroundStarted = true
+            }
+        }
+        callAndSmsManager.start()
         when (intent?.action) {
             ACTION_SCAN -> transport.startScan()
             ACTION_STOP_SCAN -> transport.stopScan()
@@ -103,15 +176,30 @@ class RideForegroundService : Service() {
                     connectToScooter(address, name)
                 }
             }
+            ACTION_CONNECT_NOW -> {
+                val s = RideStateStore.state.value.settings
+                val targetAddr = s.savedAddress.takeIf { it.isNotBlank() }
+                    ?: RideStateStore.state.value.connectedAddress
+                val targetName = s.savedName.takeIf { it.isNotBlank() }
+                    ?: RideStateStore.state.value.connectedName
+                if (!targetAddr.isNullOrBlank()) {
+                    RideStateStore.log("SYS", "Manual Connect Now requested (cancelling reconnect backoff)")
+                    connectToScooter(targetAddr, targetName)
+                } else {
+                    transport.startScan()
+                }
+            }
             ACTION_DISCONNECT -> {
                 manualDisconnect = true
                 reconnectJob?.cancel()
                 scope.launch {
+                    finalizeAndPersistActiveRide()
                     stopLoops()
                     transport.disconnect()
                     releaseWakeLock()
-                    closeRideCsv()
+                    closeRideCsv(clearPath = true)
                     stopForeground(STOP_FOREGROUND_REMOVE)
+                    foregroundStarted = false
                     stopSelf()
                 }
             }
@@ -164,12 +252,18 @@ class RideForegroundService : Service() {
                     val existing = RideStateStore.state.value.nowPlaying
                     val row1Text = existing?.title?.takeIf { it.isNotBlank() } ?: "Now Playing"
                     val row2Text = existing?.artist?.takeIf { it.isNotBlank() } ?: "Apple Music OK"
-                    val row1 = JupiterFrameBuilder.textRow1_0x4C(row1Text)
-                    val row2 = JupiterFrameBuilder.textRow2_0x63(row2Text)
+                    val titleFrame = JupiterFrameBuilder.musicTitle0x62(row1Text)
+                    val artistFrame = JupiterFrameBuilder.musicArtist0x63(row2Text)
+                    val playFrame = JupiterFrameBuilder.playPauseState0x60(
+                        isPlaying = existing?.isPlaying == true,
+                        volumePercent = readMediaVolumePercent(),
+                    )
                     if (transport.isReadyToWrite()) {
-                        transport.write(row1, "Test Music Row 1")
+                        transport.write(titleFrame, "Test Music Title 0x62")
                         delay(120)
-                        transport.write(row2, "Test Music Row 2")
+                        transport.write(artistFrame, "Test Music Artist 0x63")
+                        delay(120)
+                        transport.write(playFrame, "Test Music State 0x60")
                     } else {
                         if (existing == null) {
                             RideStateStore.setNowPlaying(
@@ -182,8 +276,9 @@ class RideForegroundService : Service() {
                                 )
                             )
                         }
-                        RideStateStore.log("TX", "Offline preview Music 0x4C (connect scooter to send)", row1)
-                        RideStateStore.log("TX", "Offline preview Music 0x63", row2)
+                        RideStateStore.log("TX", "Offline preview Music 0x62 Title (connect scooter to send)", titleFrame)
+                        RideStateStore.log("TX", "Offline preview Music 0x63 Artist", artistFrame)
+                        RideStateStore.log("TX", "Offline preview Music 0x60 State", playFrame)
                     }
                 }
             }
@@ -194,6 +289,24 @@ class RideForegroundService : Service() {
                 }
             }
             ACTION_SAMPLE_ECU -> loadSampleEcuFrames()
+            ACTION_SIMULATE_CALL -> callAndSmsManager.triggerSimulatedCall()
+            ACTION_ACCEPT_CALL -> dispatcher.handleSwitchAction(ClusterSwitchAction.CALL_ACCEPT, false)
+            ACTION_REJECT_CALL_SMS -> dispatcher.handleSwitchAction(ClusterSwitchAction.CALL_REJECT_SMS, false)
+            ACTION_CLEAR_CALL -> callAndSmsManager.clearCallState()
+            ACTION_REFRESH_CALL_LISTENER -> {
+                callAndSmsManager.start()
+                RideStateStore.refreshSystemReadiness(this, RideNotificationListener.isAccessEnabled(this))
+            }
+            null -> {
+                // Service restarted by START_STICKY after background memory pressure: resume link if enabled.
+                val s = RideStateStore.state.value.settings
+                if (s.savedAddress.isNotBlank() && s.autoReconnect &&
+                    RideStateStore.state.value.connectionState == ConnectionState.DISCONNECTED
+                ) {
+                    RideStateStore.log("SYS", "Service restarted -> auto-resuming ${s.savedAddress}")
+                    connectToScooter(s.savedAddress, s.savedName)
+                }
+            }
         }
         return START_STICKY
     }
@@ -241,7 +354,14 @@ class RideForegroundService : Service() {
         reconnectAttempt = 0
         reconnectJob?.cancel()
         initialGreetSent = false
+        callerBannerShownOnCluster = false
+        lastSwitchActionCode = 0
         silenceGap.reset()
+        // Keep ONE trip session across scooter key-off/on cycles until user hits Disconnect or switches scooter.
+        val staleRide = activeRide?.let { it.scooterAddress != address } ?: false
+        if (staleRide) {
+            finalizeAndPersistActiveRideSync()
+        }
         transport.stopScan()
         acquireWakeLock()
 
@@ -261,53 +381,74 @@ class RideForegroundService : Service() {
         collectorJob?.cancel()
         collectorJob = scope.launch {
             transport.inboundFrames.collect { raw ->
-                val cur = RideStateStore.state.value.telemetry
-                when (val event = JupiterTelemetryDecoder.decode(raw, cur)) {
-                    is InboundEvent.TelemetryUpdated -> {
-                        RideStateStore.updateTelemetry(event.state)
-                        appendRideCsv(event.state)
+                runCatching {
+                    val cur = RideStateStore.state.value.telemetry
+                    when (val event = JupiterTelemetryDecoder.decode(raw, cur)) {
+                        is InboundEvent.TelemetryUpdated -> {
+                            lastInboundFrameElapsedMs = android.os.SystemClock.elapsedRealtime()
+                            rxWatchdogNudged = false
+                            reconnectAttempt = 0
+                            RideStateStore.updateTelemetry(event.state)
+                            appendRideCsv(event.state)
+                            recordTelemetryIntoActiveRide(event.state, event.dataId)
 
-                        if (event.screenshotRequested) {
-                            RideStateStore.log("RX", "Cluster Capture Screenshot triggered (0x11[17])", raw)
-                            val name = RideStateStore.state.value.connectedName ?: "2025 Jupiter 125"
-                            RideSnapshotExporter.saveSnapshot(applicationContext, event.state, name)
-                        }
+                            if (event.screenshotRequested) {
+                                RideStateStore.log("RX", "Cluster Capture Screenshot triggered (0x11[17])", raw)
+                                val name = RideStateStore.state.value.connectedName ?: "2025 Jupiter 125"
+                                RideSnapshotExporter.saveSnapshot(applicationContext, event.state, name)
+                            }
 
-                        if (event.dataId == 0x10) {
-                            val gesture = silenceGap.onTelemetryFrame()
-                            if (gesture == SilenceGapDetector.Gesture.DOUBLE_TAP ||
-                                gesture == SilenceGapDetector.Gesture.LONG_HOLD
-                            ) {
-                                if (RideStateStore.state.value.settings.voiceAssistToGoogleAssistant) {
-                                    dispatcher.triggerGoogleAssistant(gesture.label)
+                            if (event.dataId == 0x10) {
+                                val gesture = silenceGap.onTelemetryFrame()
+                                if (gesture == SilenceGapDetector.Gesture.DOUBLE_TAP ||
+                                    gesture == SilenceGapDetector.Gesture.LONG_HOLD
+                                ) {
+                                    dispatcher.handleVoiceAssistOrCallGesture(
+                                        source = gesture.label,
+                                        triggerAssistantOnVoice = RideStateStore.state.value.settings.voiceAssistToGoogleAssistant,
+                                    )
                                 }
+                                val swRaw = raw[12].toInt() and 0xFF
+                                val swCode = swRaw and 0x0F
+                                if (swCode != lastSwitchActionCode) {
+                                    if (event.switchAction != null) {
+                                        RideStateStore.log(
+                                            "RX",
+                                            "Cluster switch 0x${"%02X".format(swRaw)} -> ${event.switchAction.label}",
+                                        )
+                                        dispatcher.handleSwitchAction(
+                                            event.switchAction,
+                                            RideStateStore.state.value.settings.voiceAssistToGoogleAssistant,
+                                        )
+                                    } else if (swCode != 0) {
+                                        RideStateStore.log(
+                                            "RX",
+                                            "Cluster switch unmapped byte 0x${"%02X".format(swRaw)} (low=$swCode)",
+                                        )
+                                    }
+                                }
+                                lastSwitchActionCode = swCode
                             }
-                            val sw = raw[12].toInt() and 0xFF
-                            if (event.switchAction != null && sw != lastSwitchByte) {
-                                dispatcher.handleSwitchAction(
-                                    event.switchAction,
-                                    RideStateStore.state.value.settings.voiceAssistToGoogleAssistant,
-                                )
-                            }
-                            lastSwitchByte = sw
                         }
+                        is InboundEvent.MediaCommand -> dispatcher.handleMediaCommand(event.command)
+                        is InboundEvent.AuthChallengeDetected -> {
+                            RideStateStore.setAuthChallengeHex(event.challengeHex)
+                            RideStateStore.log("RX", "Auth challenge 0x9AF2 detected (logged only)", raw)
+                        }
+                        is InboundEvent.DocTransferRequest -> {
+                            RideStateStore.log("RX", "Doc request pic=${event.picNo} frame=${event.frameNo}", raw)
+                        }
+                        is InboundEvent.UnmappedFrame -> {
+                            RideStateStore.log(
+                                "RX",
+                                "Frame 0x${"%02X".format(event.startByte)} 0x${"%02X".format(event.dataId)}",
+                                raw,
+                            )
+                        }
+                        null -> Unit
                     }
-                    is InboundEvent.MediaCommand -> dispatcher.handleMediaCommand(event.command)
-                    is InboundEvent.AuthChallengeDetected -> {
-                        RideStateStore.setAuthChallengeHex(event.challengeHex)
-                        RideStateStore.log("RX", "Auth challenge 0x9AF2 detected (logged only)", raw)
-                    }
-                    is InboundEvent.DocTransferRequest -> {
-                        RideStateStore.log("RX", "Doc request pic=${event.picNo} frame=${event.frameNo}", raw)
-                    }
-                    is InboundEvent.UnmappedFrame -> {
-                        RideStateStore.log(
-                            "RX",
-                            "Frame 0x${"%02X".format(event.startByte)} 0x${"%02X".format(event.dataId)}",
-                            raw,
-                        )
-                    }
-                    null -> Unit
+                }.onFailure { err ->
+                    RideStateStore.log("ERR", "Inbound frame error: ${err.message}")
                 }
             }
         }
@@ -323,6 +464,9 @@ class RideForegroundService : Service() {
             while (isActive) {
                 if (transport.isReadyToWrite()) {
                     if (!initialGreetSent) {
+                        reconnectAttempt = 0
+                        lastInboundFrameElapsedMs = android.os.SystemClock.elapsedRealtime()
+                        rxWatchdogNudged = false
                         openRideCsv()
                         updateNotification("Connected to ${RideStateStore.state.value.connectedName ?: "Jupiter 125"}")
                     }
@@ -344,6 +488,16 @@ class RideForegroundService : Service() {
                             delay(150)
                             transport.write(JupiterFrameBuilder.riderName0x52(s.riderName), "Greeting")
                         }
+                    } else {
+                        val silenceMs = android.os.SystemClock.elapsedRealtime() - lastInboundFrameElapsedMs
+                        if (lastInboundFrameElapsedMs > 0L && silenceMs >= 16_000L) {
+                            RideStateStore.log("SYS", "Telemetry RX silent for ${silenceMs / 1000}s -> forcing BLE reconnect")
+                            transport.forceReconnectDrop("rx-silence-${silenceMs}ms")
+                        } else if (lastInboundFrameElapsedMs > 0L && silenceMs >= 10_000L && !rxWatchdogNudged) {
+                            rxWatchdogNudged = true
+                            val ok = transport.reEnableNotifications()
+                            RideStateStore.log("SYS", "Telemetry RX silent for ${silenceMs / 1000}s -> re-enabled CCCD=$ok")
+                        }
                     }
 
                     if (ticks % 7 == 0) transport.readRssi()
@@ -357,74 +511,131 @@ class RideForegroundService : Service() {
             }
         }
 
-        // 1.2s HUD loop: prioritizes Navigation when active, otherwise mirrors Now Playing music.
+        // Change-driven + throttled HUD loop: prevents cluster nav flicker while keeping Calls instantaneous.
         hudJob = scope.launch {
-            var tick = 0
+            var navTickIndex = 0
+            var navLoopCount = 0
+            var lastNavStepKey = ""
+            var lastNavSentSignature = ""
+            var lastNavSentAtMs = 0L
+            var navBannerShownOnCluster = false
             while (isActive) {
                 if (transport.isReadyToWrite() && initialGreetSent) {
                     val state = RideStateStore.state.value
+                    val callInfo = state.incomingCall
                     val nav = state.activeNav
                     val music = state.nowPlaying
 
-                    if (state.settings.mirrorNavigation && nav != null) {
-                        val compressed = nav.clusterLine
-                        val lineText = JupiterTextSanitizer.rollingWindow(compressed, 17, tick)
-                        transport.write(JupiterFrameBuilder.navText0x4F(lineText), "Nav Text: $lineText")
-                        delay(150)
-                        transport.write(
-                            JupiterFrameBuilder.navControl0x5A4E(
-                                distanceToTurnMeters = nav.distanceToTurnMeters,
-                                etaMinutes = nav.etaMinutes,
-                                remainingTripMeters = nav.remainingMeters,
-                                pictogramId = nav.pictogramId,
-                            ),
-                            "Nav Control (${nav.distanceToTurnMeters}m)",
-                        )
-                        delay(1_050L)
-                    } else if (state.settings.mirrorMusicTextRows && music != null) {
-                        val key = "${music.title}|${music.artist}|${music.isPlaying}"
-                        if (key != lastTrackKey) {
-                            musicTickIndex = 0
-                            lastTrackKey = key
+                    if (state.settings.handlebarCallControlEnabled && callInfo.phase == CallPhase.RINGING) {
+                        val callerLabel = callInfo.clusterDisplayLabel()
+                        transport.write(JupiterFrameBuilder.jupiterCaller0x43(callerLabel), "Caller ID: $callerLabel")
+                        callerBannerShownOnCluster = true
+                        delay(500L)
+                    } else {
+                        if (callerBannerShownOnCluster) {
+                            transport.write(JupiterFrameBuilder.clearCaller0x43(), "Clear Caller ID")
+                            callerBannerShownOnCluster = false
+                            delay(120)
                         }
-                        val cleanTitle = JupiterTextSanitizer.sanitize(music.title, maxBytes = 64)
-                        val prefix = if (music.isPlaying) "" else "PAUSED "
-                        val row1 = JupiterTextSanitizer.rollingWindow("$prefix$cleanTitle", 17, musicTickIndex)
-                        val row2 = JupiterTextSanitizer.rollingWindow(
-                            JupiterTextSanitizer.sanitize(music.artist, maxBytes = 64),
-                            17,
-                            musicTickIndex,
-                        )
-                        transport.write(JupiterFrameBuilder.textRow1_0x4C(row1), "Music R1: $row1")
-                        delay(120)
-                        if (row2.isNotBlank()) {
-                            transport.write(JupiterFrameBuilder.textRow2_0x63(row2), "Music R2: $row2")
-                        }
-                        if (state.settings.sendExperimentalNativeMedia) {
-                            delay(100)
-                            transport.write(
-                                JupiterFrameBuilder.playPauseState0x60(music.isPlaying),
-                                "Native PlayState",
-                            )
-                            delay(100)
-                            transport.write(
-                                JupiterFrameBuilder.mediaMeta(OutboundPacketId.MEDIA_TITLE_OR_ALBUM, cleanTitle),
-                                "Native Title 0x61",
-                            )
-                            if (music.artist.isNotBlank()) {
-                                delay(100)
+
+                        if (state.settings.mirrorNavigation && nav != null) {
+                            val compressed = nav.clusterLine
+                            val stepKey = "$compressed|${nav.pictogramId}"
+                            if (stepKey != lastNavStepKey) {
+                                navTickIndex = 0
+                                navLoopCount = 0
+                                lastNavStepKey = stepKey
+                            }
+                            val lineText = JupiterTextSanitizer.rollingWindow(compressed, 17, navTickIndex)
+                            val rowCount = if (nav.instructionText.length > 17 || compressed.length > 17) 2 else 1
+                            val signature = "$lineText|${nav.distanceToTurnMeters}|${nav.etaMinutes}|${nav.remainingMeters}|${nav.pictogramId}|$rowCount"
+                            val now = System.currentTimeMillis()
+                            if (signature != lastNavSentSignature || now - lastNavSentAtMs >= 4_200L) {
+                                transport.write(JupiterFrameBuilder.navText0x4F(lineText), "Nav Text: $lineText")
+                                delay(350)
                                 transport.write(
-                                    JupiterFrameBuilder.mediaMeta(OutboundPacketId.MEDIA_ARTIST_NEW, music.artist),
-                                    "Native Artist 0x65",
+                                    JupiterFrameBuilder.navControl0x5A4E(
+                                        distanceToTurnMeters = nav.distanceToTurnMeters,
+                                        etaMinutes = nav.etaMinutes,
+                                        remainingTripMeters = nav.remainingMeters,
+                                        pictogramId = nav.pictogramId,
+                                        rowCount = rowCount,
+                                        active = true,
+                                    ),
+                                    "Nav Ctrl (turn=${nav.distanceToTurnMeters}m, rem=${nav.remainingMeters}m, eta=${nav.etaMinutes}m)",
                                 )
+                                lastNavSentSignature = signature
+                                lastNavSentAtMs = System.currentTimeMillis()
+                                navBannerShownOnCluster = true
+                            }
+                            navLoopCount++
+                            if (compressed.length > 17 && navLoopCount >= 3 && navLoopCount % 2 == 1) {
+                                navTickIndex++
+                            }
+                            repeat(12) {
+                                if (RideStateStore.state.value.incomingCall.phase == CallPhase.RINGING) return@repeat
+                                delay(100L)
+                            }
+                        } else {
+                            if (navBannerShownOnCluster) {
+                                transport.write(
+                                    JupiterFrameBuilder.navControl0x5A4E(
+                                        distanceToTurnMeters = 0,
+                                        etaMinutes = 0,
+                                        remainingTripMeters = 0,
+                                        pictogramId = dev.jupiter.xonnect.protocol.ManeuverResolver.STRAIGHT,
+                                        rowCount = 1,
+                                        active = false,
+                                    ),
+                                    "Clear Nav HUD",
+                                )
+                                navBannerShownOnCluster = false
+                                lastNavSentSignature = ""
+                                lastNavStepKey = ""
+                                navTickIndex = 0
+                                lastNavSentAtMs = 0L
+                                delay(150)
+                            }
+                            if (state.settings.mirrorMusicTextRows && music != null) {
+                                val key = "${music.title}|${music.artist}|${music.isPlaying}"
+                                if (key != lastTrackKey) {
+                                    musicTickIndex = 0
+                                    lastTrackKey = key
+                                }
+                                val cleanTitle = JupiterTextSanitizer.sanitize(music.title, maxBytes = 64)
+                                val row1 = JupiterTextSanitizer.rollingWindow(cleanTitle, 17, musicTickIndex)
+                                val cleanArtist = JupiterTextSanitizer.sanitize(music.artist, maxBytes = 64)
+                                val row2 = JupiterTextSanitizer.rollingWindow(cleanArtist, 17, musicTickIndex)
+                                transport.write(JupiterFrameBuilder.musicTitle0x62(row1), "Music Title 0x62: $row1")
+                                delay(120)
+                                if (row2.isNotBlank()) {
+                                    transport.write(JupiterFrameBuilder.musicArtist0x63(row2), "Music Artist 0x63: $row2")
+                                    delay(120)
+                                }
+                                transport.write(
+                                    JupiterFrameBuilder.playPauseState0x60(
+                                        isPlaying = music.isPlaying,
+                                        volumePercent = readMediaVolumePercent(),
+                                    ),
+                                    "Music State 0x60 (play=${music.isPlaying})",
+                                )
+                                if (state.settings.sendExperimentalNativeMedia && music.album.isNotBlank()) {
+                                    delay(100)
+                                    transport.write(
+                                        JupiterFrameBuilder.mediaMeta(OutboundPacketId.MEDIA_ALBUM, music.album),
+                                        "Music Album 0x61",
+                                    )
+                                }
+                                musicTickIndex++
+                                repeat(22) {
+                                    if (RideStateStore.state.value.incomingCall.phase == CallPhase.RINGING) return@repeat
+                                    delay(100L)
+                                }
+                            } else {
+                                delay(1_000L)
                             }
                         }
-                        musicTickIndex++
-                        delay(2_200L)
-                    } else {
-                        delay(1_000L)
                     }
-                    tick++
                 } else {
                     delay(800L)
                 }
@@ -441,16 +652,30 @@ class RideForegroundService : Service() {
 
     private fun onUnexpectedDisconnect(status: Int) {
         stopLoops()
-        closeRideCsv()
+        closeRideCsv(clearPath = false)
         val settings = RideStateStore.state.value.settings
-        if (manualDisconnect || !settings.autoReconnect || settings.savedAddress.isBlank()) {
+        if (manualDisconnect) {
+            finalizeAndPersistActiveRideSync()
             releaseWakeLock()
-            RideStateStore.setConnection(ConnectionState.DISCONNECTED, note = "Link dropped (status $status)")
+            RideStateStore.setConnection(ConnectionState.DISCONNECTED, note = "Disconnected")
             updateNotification("Disconnected")
             return
         }
 
-        val backoffSec = listOf(2, 5, 10, 20, 30, 60)[reconnectAttempt.coerceAtMost(5)]
+        // Persist a live SQLite checkpoint without splitting the trip or CSV across scooter key-off/on cycles.
+        checkpointActiveRide(force = true)
+
+        if (!settings.autoReconnect || settings.savedAddress.isBlank()) {
+            releaseWakeLock()
+            RideStateStore.setConnection(
+                ConnectionState.DISCONNECTED,
+                note = "Key off / paused (tap Reconnect to continue trip, Disconnect to finish)",
+            )
+            updateNotification("Ride paused • Scooter off")
+            return
+        }
+
+        val backoffSec = listOf(2, 4, 8, 15, 20, 30)[reconnectAttempt.coerceAtMost(5)]
         reconnectAttempt++
         RideStateStore.setConnection(
             ConnectionState.RECONNECTING,
@@ -498,42 +723,167 @@ class RideForegroundService : Service() {
         if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) 4 else 2
     }.getOrDefault(3)
 
+    private fun readMediaVolumePercent(): Int = runCatching {
+        val am = getSystemService(AudioManager::class.java) ?: return@runCatching 80
+        val vol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        when {
+            vol <= 0 -> 0
+            vol >= 15 -> 100
+            else -> vol * 6
+        }
+    }.getOrDefault(80)
+
     private fun openRideCsv() {
-        runCatching {
-            closeRideCsv()
-            val dir = File(getExternalFilesDir(null), "logs").apply { mkdirs() }
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val file = File(dir, "ride_$stamp.csv")
-            csvWriter = FileWriter(file, true).apply {
-                appendLine(
-                    "timestamp_ms,speed_kph,rpm,odo_km,tripf_km,fuel_bars,dte_km,afe_kmpl,ife_kmpl," +
-                        "battery_v,throttle_pct,engine_load,inj_time_us,engine_temp_c,engine_temp_raw," +
-                        "intake_temp_c,intake_temp_raw,mil_on,mil_blink,isg_blink,iss_count,capture_ss"
-                )
-                flush()
+        synchronized(csvLock) {
+            runCatching {
+                closeRideCsv(clearPath = false)
+                val existing = currentCsvPath.takeIf { it.isNotBlank() }?.let { File(it) }
+                if (existing != null && existing.exists() && existing.length() > 0L) {
+                    csvWriter = FileWriter(existing, true)
+                    RideStateStore.log("SYS", "Resumed ride CSV: ${existing.name}")
+                    return
+                }
+                val dir = File(getExternalFilesDir(null), "logs").apply { mkdirs() }
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                val file = File(dir, "ride_$stamp.csv")
+                currentCsvPath = file.absolutePath
+                csvWriter = FileWriter(file, true).apply {
+                    appendLine(
+                        "timestamp_ms,speed_kph,rpm,odo_km,tripf_km,fuel_bars,dte_km,afe_kmpl,ife_kmpl," +
+                            "battery_v,throttle_pct,engine_load,inj_time_us,accum_inj,engine_temp_c,engine_temp_raw," +
+                            "intake_temp_c,intake_temp_raw,mil_on,mil_blink,isg_blink,iss_count,capture_ss"
+                    )
+                    flush()
+                }
             }
         }
     }
 
-    private fun appendRideCsv(t: JupiterTelemetryState) {
-        val w = csvWriter ?: return
-        runCatching {
-            w.appendLine(
-                "${t.lastFrameAtMs},${t.speedKph ?: ""},${t.engineRpm ?: ""},${t.odometerKm ?: ""}," +
-                    "${t.tripFKm ?: ""},${t.fuelBars ?: ""},${t.distanceToEmptyKm ?: ""}," +
-                    "${t.averageFuelEconomyKmpl ?: ""},${t.instantFuelEconomyKmpl ?: ""}," +
-                    "${t.batteryVoltage ?: ""},${t.throttlePercent ?: ""},${t.engineLoad ?: ""}," +
-                    "${t.fuelInjectionTimeUs ?: ""},${t.engineTempC ?: ""},${t.engineTempRaw ?: ""}," +
-                    "${t.intakeAirTempC ?: ""},${t.intakeAirTempRaw ?: ""},${t.milCheckEngineOn}," +
-                    "${t.milBlinkCode ?: ""},${t.isgBlinkCode ?: ""},${t.issCount ?: ""},${t.captureScreenshotFlag ?: ""}"
-            )
-            w.flush()
+    @Synchronized
+    private fun recordTelemetryIntoActiveRide(state: JupiterTelemetryState, dataId: Int) {
+        val now = System.currentTimeMillis()
+        val ride = activeRide ?: ActiveRideAccumulator(
+            scooterName = RideStateStore.state.value.connectedName
+                ?: RideStateStore.state.value.settings.savedName.ifBlank { "2025 Jupiter 125" },
+            scooterAddress = RideStateStore.state.value.connectedAddress
+                ?: RideStateStore.state.value.settings.savedAddress,
+            startTimeMs = now,
+            csvLogPath = currentCsvPath,
+        ).also {
+            activeRide = it
+            lastRideCheckpointAtMs = now
+            refuelDetector.reset()
+        }
+
+        ride.onTelemetry(state, dataId, now)
+
+        if (dataId == 0x10) {
+            refuelDetector.observe(state.fuelBars, state.speedKph)?.let { jump ->
+                RideStateStore.setDetectedRefuelJump(jump)
+                RideStateStore.log("SYS", "Refuel jump detected (${jump.first} -> ${jump.second} bars)")
+            }
+        }
+
+        val appState = RideStateStore.state.value
+        val fullToFull = appState.fuelSummary.latestFullToFullKmpl ?: appState.fuelSummary.averageFullToFullKmpl
+        val price = appState.settings.fuelPricePerLiter
+        val liveRecord = ride.buildRecord(
+            fullToFullKmpl = fullToFull,
+            fuelPricePerLiter = price,
+            endTimeMs = now,
+        )
+        RideStateStore.updateActiveRideSummary(liveRecord)
+
+        if (now - lastRideCheckpointAtMs >= 15_000L && ride.sampleCount > 0) {
+            checkpointActiveRide(force = false)
         }
     }
 
-    private fun closeRideCsv() {
-        runCatching { csvWriter?.close() }
-        csvWriter = null
+    @Synchronized
+    private fun checkpointActiveRide(force: Boolean) {
+        val ride = activeRide ?: return
+        if (ride.sampleCount == 0) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastRideCheckpointAtMs < 15_000L) return
+
+        val appState = RideStateStore.state.value
+        val fullToFull = appState.fuelSummary.latestFullToFullKmpl ?: appState.fuelSummary.averageFullToFullKmpl
+        val price = appState.settings.fuelPricePerLiter
+        val record = ride.buildRecord(
+            fullToFullKmpl = fullToFull,
+            fuelPricePerLiter = price,
+            endTimeMs = now,
+        )
+        val savedId = RideStateStore.saveRideRecord(applicationContext, record)
+        if (savedId > 0L) {
+            ride.persistedId = savedId
+        }
+        lastRideCheckpointAtMs = now
+    }
+
+    private fun finalizeAndPersistActiveRide() {
+        finalizeAndPersistActiveRideSync()
+    }
+
+    @Synchronized
+    private fun finalizeAndPersistActiveRideSync() {
+        val ride = activeRide ?: return
+        if (ride.sampleCount > 0) {
+            val appState = RideStateStore.state.value
+            val fullToFull = appState.fuelSummary.latestFullToFullKmpl ?: appState.fuelSummary.averageFullToFullKmpl
+            val price = appState.settings.fuelPricePerLiter
+            val record = ride.buildRecord(
+                fullToFullKmpl = fullToFull,
+                fuelPricePerLiter = price,
+            )
+            RideStateStore.saveRideRecord(applicationContext, record)
+            RideStateStore.log(
+                "SYS",
+                "Ride saved (${"%.2f".format(Locale.US, record.distanceKm)} km, est Rs ${"%.2f".format(Locale.US, record.estimatedCostInr)}, max thr ${"%.1f".format(Locale.US, record.maxThrottlePct)}%)",
+            )
+        }
+        activeRide = null
+        lastRideCheckpointAtMs = 0L
+        closeRideCsv(clearPath = true)
+        RideStateStore.updateActiveRideSummary(null)
+        RideStateStore.updateTelemetry(JupiterTelemetryState())
+        refuelDetector.reset()
+    }
+
+    private fun appendRideCsv(t: JupiterTelemetryState) {
+        synchronized(csvLock) {
+            if (csvWriter == null && !manualDisconnect) {
+                openRideCsv()
+            }
+            val w = csvWriter ?: return
+            val ok = runCatching {
+                w.appendLine(
+                    "${t.lastFrameAtMs},${t.speedKph ?: ""},${t.engineRpm ?: ""},${t.odometerKm ?: ""}," +
+                        "${t.tripFKm ?: ""},${t.fuelBars ?: ""},${t.distanceToEmptyKm ?: ""}," +
+                        "${t.averageFuelEconomyKmpl ?: ""},${t.instantFuelEconomyKmpl ?: ""}," +
+                        "${t.batteryVoltage?.let { "%.1f".format(Locale.US, it) } ?: ""},${t.throttlePercent ?: ""},${t.engineLoad ?: ""}," +
+                        "${t.fuelInjectionTimeUs ?: ""},${t.accumulatedFuelInjectionTime ?: ""},${t.engineTempC ?: ""},${t.engineTempRaw ?: ""}," +
+                        "${t.intakeAirTempC ?: ""},${t.intakeAirTempRaw ?: ""},${t.milCheckEngineOn}," +
+                        "${t.milBlinkCode ?: ""},${t.isgBlinkCode ?: ""},${t.issCount ?: ""},${t.captureScreenshotFlag ?: ""}"
+                )
+                w.flush()
+                true
+            }.getOrDefault(false)
+            if (!ok) {
+                runCatching { w.close() }
+                csvWriter = null
+            }
+        }
+    }
+
+    private fun closeRideCsv(clearPath: Boolean = false) {
+        synchronized(csvLock) {
+            runCatching { csvWriter?.close() }
+            csvWriter = null
+            if (clearPath) {
+                currentCsvPath = ""
+            }
+        }
     }
 
     private fun createNotificationChannel() {
@@ -563,13 +913,17 @@ class RideForegroundService : Service() {
     }
 
     private fun updateNotification(text: String) {
+        if (!foregroundStarted) return
         val nm = getSystemService(NotificationManager::class.java) ?: return
-        nm.notify(NOTIF_ID, buildNotification(text))
+        runCatching { nm.notify(NOTIF_ID, buildNotification(text)) }
     }
 
     override fun onDestroy() {
+        finalizeAndPersistActiveRideSync()
+        callAndSmsManager.stop()
+        RideStateStore.setDialerObserver(null)
         stopLoops()
-        closeRideCsv()
+        closeRideCsv(clearPath = true)
         releaseWakeLock()
         scope.cancel()
         super.onDestroy()
@@ -584,6 +938,7 @@ class RideForegroundService : Service() {
         const val ACTION_SCAN = "dev.jupiter.xonnect.SCAN"
         const val ACTION_STOP_SCAN = "dev.jupiter.xonnect.STOP_SCAN"
         const val ACTION_CONNECT = "dev.jupiter.xonnect.CONNECT"
+        const val ACTION_CONNECT_NOW = "dev.jupiter.xonnect.CONNECT_NOW"
         const val ACTION_DISCONNECT = "dev.jupiter.xonnect.DISCONNECT"
         const val ACTION_APPLY_GREETING = "dev.jupiter.xonnect.GREETING"
         const val ACTION_APPLY_BRIGHTNESS = "dev.jupiter.xonnect.BRIGHTNESS"
@@ -592,6 +947,11 @@ class RideForegroundService : Service() {
         const val ACTION_SEND_TEST_MUSIC = "dev.jupiter.xonnect.TEST_MUSIC"
         const val ACTION_RESUME_LAST = "dev.jupiter.xonnect.RESUME_LAST"
         const val ACTION_SAMPLE_ECU = "dev.jupiter.xonnect.SAMPLE_ECU"
+        const val ACTION_SIMULATE_CALL = "dev.jupiter.xonnect.SIMULATE_CALL"
+        const val ACTION_ACCEPT_CALL = "dev.jupiter.xonnect.ACCEPT_CALL"
+        const val ACTION_REJECT_CALL_SMS = "dev.jupiter.xonnect.REJECT_CALL_SMS"
+        const val ACTION_CLEAR_CALL = "dev.jupiter.xonnect.CLEAR_CALL"
+        const val ACTION_REFRESH_CALL_LISTENER = "dev.jupiter.xonnect.REFRESH_CALL_LISTENER"
 
         const val EXTRA_ADDRESS = "address"
         const val EXTRA_NAME = "name"
@@ -602,7 +962,19 @@ class RideForegroundService : Service() {
                 if (address != null) putExtra(EXTRA_ADDRESS, address)
                 if (name != null) putExtra(EXTRA_NAME, name)
             }
-            context.startForegroundService(intent)
+            val hasBleConnect = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT,
+            ) == PackageManager.PERMISSION_GRANTED
+            runCatching {
+                if (hasBleConnect) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure { err ->
+                RideStateStore.log("SYS", "Service action $action blocked: ${err.message}")
+            }
         }
     }
 }

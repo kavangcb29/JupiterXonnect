@@ -163,12 +163,13 @@ object JupiterTelemetryDecoder {
         val throttlePct = u8(raw, 10) * 0.5
         val byte11 = u8(raw, 11)
         val switchByte = u8(raw, 12)
-        val ignitionOn = when (switchByte) {
-            128, 32 -> true
-            64 -> false
+        val ignitionOn = when (switchByte and 0xF0) {
+            0x80, 0x20 -> true
+            0x40 -> false
             else -> cur.ignitionOn
         }
-        val switchAction = ClusterSwitchAction.fromCode(switchByte)
+        // TVS BleEngine masks byte 12 with `& 0x0F` so ignition bits (0x20/0x80) don't hide 1..4 switch codes.
+        val switchAction = ClusterSwitchAction.fromCode(switchByte and 0x0F)
         val time0To60Raw = u8(raw, 13)
         val tripFRaw = u24BE(raw, 14)
         val rpm = u16BE(raw, 17)
@@ -203,7 +204,8 @@ object JupiterTelemetryDecoder {
         val next = cur.copy(
             fuelSensorFailure = u8(raw, 2) != 0,
             vehicleState1 = u8(raw, 3),
-            serviceReminderDue = u8(raw, 4) != 0,
+            // On Jupiter 110 BLE 0x11[4], value 2 is transmitted routinely during healthy rides (and in TVS reference logs).
+            serviceReminderDue = u8(raw, 4) == 1,
             vehicleState2 = state2,
             issActive = (state2 and 0x80) != 0,
             speedoSwVersion = u8(raw, 7),

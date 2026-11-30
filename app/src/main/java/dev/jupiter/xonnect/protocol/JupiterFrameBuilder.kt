@@ -40,6 +40,8 @@ object JupiterFrameBuilder {
         networkType: Int = 4,
         findMe: Boolean = false,
         overspeedLimitKph: Int = 120,
+        voiceAssistEnabled: Boolean = true,
+        voiceAssistStatus: Int = 0,
         nowMillis: Long = System.currentTimeMillis(),
     ): ByteArray {
         val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
@@ -74,7 +76,8 @@ object JupiterFrameBuilder {
         b[13] = (cal.get(Calendar.MONTH) + 1).toByte()
         b[14] = (cal.get(Calendar.YEAR) % 100).toByte()
         b[15] = 0x00
-        b[16] = 0x00 // Jupiter uses 0x00 here
+        // Bit 0 of byte 16 triggers "Do not disturb turned on" on JUPITER_U566; keep 0x00 (only high nibble for VA state).
+        b[16] = ((voiceAssistStatus and 0x0F) shl 4).toByte()
         b[17] = if (findMe) 0x01 else 0x00
         b[18] = 0x00 // JUPITER_U566 uses 0x00 padding at byte 18, no checksum
         b[19] = END_BYTE
@@ -134,31 +137,41 @@ object JupiterFrameBuilder {
     fun riderName0x52(name: String): ByteArray = textFrame20(OutboundPacketId.RIDER_NAME, name)
 
     /**
-     * Experimental native music metadata frame (`0x61` title/album, `0x62` artist, `0x65` artist-new).
-     * Shape: `[5B, dataId] + UTF-8 (<= 16 bytes) + [FF] + 00-pad + [00]`.
+     * `0x5B 0x62` Jupiter 125 track title frame (matches `BleMusicDataSourceImpl` + `returnMusicPacket(..., 98)`).
      */
-    fun mediaMeta(dataId: Int, text: String): ByteArray {
-        val clean = JupiterTextSanitizer.sanitize(text, maxBytes = 16)
-        val payload = JupiterTextSanitizer.truncateUtf8Bytes(clean, 16)
-        val b = ByteArray(FRAME_SIZE)
-        b[0] = OutboundPacketId.START_PHONE.toByte()
-        b[1] = dataId.toByte()
-        payload.copyInto(b, destinationOffset = 2)
-        b[2 + payload.size] = END_BYTE
-        b[19] = 0x00
-        return b
-    }
+    fun musicTitle0x62(title: String): ByteArray = textFrame20(OutboundPacketId.MEDIA_TRACK_TITLE, title)
 
     /**
-     * Experimental `0x5B 0x60` play/pause state frame.
+     * `0x5B 0x63` Jupiter 125 artist name frame (matches `BleMusicDataSourceImpl` + `returnMusicPacket(..., 99)`).
      */
-    fun playPauseState0x60(isPlaying: Boolean, nowMillis: Long = System.currentTimeMillis()): ByteArray {
-        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+    fun musicArtist0x63(artist: String): ByteArray = textFrame20(OutboundPacketId.MEDIA_ARTIST, artist)
+
+    /**
+     * Music metadata frame (`0x61` album, `0x62` title, `0x63` Jupiter artist, `0x65` Raider artist).
+     * Matches `BlePacketsProvider.returnMusicPacket`: `[5B, dataId] + 17 bytes 0x00-padded + [FF]`.
+     */
+    fun mediaMeta(dataId: Int, text: String): ByteArray = textFrame20(dataId, text)
+
+    /**
+     * `0x5B 0x60` play/pause/stop state + media volume frame for `JUPITER_U566`.
+     * Matches TVS `BlePacketsProvider.returnPlayPauseState` + `getCurrentState` + `addMusicVolume`:
+     * `b[3]`: `0` = Playing, `1` = Paused, `4` = Stopped; `b[7]`: stream volume percentage (`0..100`); `b[19] = 0xFF`.
+     */
+    fun playPauseState0x60(
+        isPlaying: Boolean,
+        volumePercent: Int = 80,
+        isStopped: Boolean = false,
+    ): ByteArray {
         val b = ByteArray(FRAME_SIZE)
         b[0] = OutboundPacketId.START_PHONE.toByte()
         b[1] = OutboundPacketId.PLAY_PAUSE_STATE.toByte()
-        b[3] = cal.get(Calendar.HOUR_OF_DAY).toByte()
-        b[7] = if (isPlaying) 0x01 else 0x00
+        b[2] = 0x00
+        b[3] = when {
+            isStopped -> 0x04
+            isPlaying -> 0x00
+            else -> 0x01
+        }.toByte()
+        b[7] = volumePercent.coerceIn(0, 100).toByte()
         b[19] = END_BYTE
         return b
     }
@@ -193,7 +206,20 @@ object JupiterFrameBuilder {
     }
 
     /**
-     * Three-packet `0x5B 0x43` caller ID sequence (21 bytes each).
+     * Single 20-byte `0x5B 0x43` caller packet for `JUPITER_U566`
+     * matching TVS `TelephonyUtils.writeJupiterCallerInformationToCluster`.
+     */
+    fun jupiterCaller0x43(callerDisplay: String): ByteArray =
+        textFrame20(OutboundPacketId.CALLER_INFO, callerDisplay.removePrefix("+91").trim())
+
+    /**
+     * Clears any ringing caller banner from the cluster (`0x5B 0x43` empty payload).
+     */
+    fun clearCaller0x43(): ByteArray =
+        textFrame20(OutboundPacketId.CALLER_INFO, "")
+
+    /**
+     * Three-packet `0x5B 0x43` caller ID sequence (21 bytes each, legacy/NTORQ variant).
      */
     fun callerFrames0x43(
         nationalNumber: String?,

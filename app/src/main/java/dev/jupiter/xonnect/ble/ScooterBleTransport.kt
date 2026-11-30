@@ -23,6 +23,7 @@ import dev.jupiter.xonnect.state.ConnectionState
 import dev.jupiter.xonnect.state.RideStateStore
 import dev.jupiter.xonnect.state.ScannedScooter
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -52,7 +53,10 @@ class ScooterBleTransport(
     private val writeMutex = Mutex()
     private val stateLock = Any()
 
-    private val _inboundFrames = MutableSharedFlow<ByteArray>(extraBufferCapacity = 256)
+    private val _inboundFrames = MutableSharedFlow<ByteArray>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val inboundFrames: SharedFlow<ByteArray> = _inboundFrames.asSharedFlow()
 
     @Volatile
@@ -104,7 +108,8 @@ class ScooterBleTransport(
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val device = result.device ?: return
-                val name = result.scanRecord?.deviceName ?: device.name ?: "Unnamed BLE"
+                val rawName = result.scanRecord?.deviceName ?: device.name ?: ""
+                val name = rawName.replace("\u0000", "").trim().ifBlank { "Unnamed BLE" }
                 val uuids = result.scanRecord?.serviceUuids?.map { it.uuid }.orEmpty()
                 val score = SmartXonnectGatt.matchScore(name, uuids)
                 if (score > 0 || name != "Unnamed BLE") {
@@ -130,8 +135,19 @@ class ScooterBleTransport(
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
-        scanner.startScan(null, settings, cb)
-        mainHandler.postDelayed({ stopScan() }, durationMs)
+        val scanStarted = runCatching {
+            scanner.startScan(null, settings, cb)
+            true
+        }.getOrElse { err ->
+            isScanning = false
+            scanCallback = null
+            RideStateStore.log("SYS", "BLE scan blocked: ${err.message}")
+            RideStateStore.setConnection(ConnectionState.DISCONNECTED, note = "Scan permission required")
+            false
+        }
+        if (scanStarted) {
+            mainHandler.postDelayed({ stopScan() }, durationMs)
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -163,8 +179,59 @@ class ScooterBleTransport(
         RideStateStore.setConnection(ConnectionState.CONNECTING, name = label, address = address, note = "Connecting to $label...")
         RideStateStore.log("SYS", "connectGatt($address, TRANSPORT_LE)")
 
-        gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-        return gatt != null
+        gatt = runCatching {
+            device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        }.onFailure { err ->
+            RideStateStore.log("SYS", "connectGatt blocked: ${err.message}")
+        }.getOrNull()
+        val activeGatt = gatt
+        if (activeGatt != null) {
+            mainHandler.postDelayed({
+                val timedOut = synchronized(stateLock) {
+                    gatt === activeGatt && !descriptorReady && !manualDisconnect
+                }
+                if (timedOut) {
+                    RideStateStore.log("SYS", "BLE connect/discovery watchdog timed out (15s); resetting GATT")
+                    closeGatt(activeGatt)
+                    onUnexpectedDrop(-2)
+                }
+            }, 15_000L)
+        }
+        return activeGatt != null
+    }
+
+    @SuppressLint("MissingPermission")
+    fun reEnableNotifications(): Boolean {
+        val g = gatt ?: return false
+        val nChar = pendingNotifyChar ?: return false
+        val notifyOk = runCatching { g.setCharacteristicNotification(nChar, true) }.getOrDefault(false)
+        val cccd = nChar.getDescriptor(SmartXonnectGatt.CCCD_UUID) ?: return notifyOk
+        val cccdValue = if ((nChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
+            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        } else {
+            BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+        }
+        val written = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                g.writeDescriptor(cccd, cccdValue) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                cccd.value = cccdValue
+                @Suppress("DEPRECATION")
+                g.writeDescriptor(cccd)
+            }
+        }.getOrDefault(false)
+        return notifyOk && written
+    }
+
+    @SuppressLint("MissingPermission")
+    fun forceReconnectDrop(reason: String) {
+        val g = gatt ?: return
+        RideStateStore.log("SYS", "Forcing BLE reconnect ($reason)")
+        closeGatt(g)
+        if (!manualDisconnect) {
+            onUnexpectedDrop(-3)
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -376,6 +443,8 @@ class ScooterBleTransport(
             descriptorReady = true
             writeChar = wChar
         }
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED) }
         val bond = runCatching { bondStateName(g.device.bondState) }.getOrDefault("?")
         RideStateStore.setConnection(
             ConnectionState.CONNECTED,

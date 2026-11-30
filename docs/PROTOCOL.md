@@ -98,7 +98,7 @@ In TVS Connect v8.14.3 (`N360ClusterDataReceiver.captureScreenshot()` and `N251C
 | Music / Custom Text Rows | `0x5B 0x4C` / `0x5B 0x63` | 17-byte row 1 & row 2 text channels |
 | Native Media Metadata *(Experimental)* | `0x5B 0x60/61/62/65` | `0x60` play/pause, `0x61`/`0x62`/`0x65` `[5B, id, <=16B, FF, 00...]` |
 | Cluster Greeting | `0x5B 0x52 <17B> 0xFF` | Rider welcome string |
-| Caller ID *(Builder ready)* | `0x5B 0x43 sub <17B> 0xFF` | 21-byte frames: sub `0x01` number, `0x03` country code, `0x02` contact name |
+| Caller ID (`JUPITER_U566` + legacy) | `0x5B 0x43 ... 0xFF` | Single 20-byte sanitized display frame (empty clears banner); 21-byte 3-packet (`0x01`/`0x03`/`0x02`) legacy builder also included |
 | Cluster Brightness | `0x5A 0xF1 ... 0xFF` | Theme-2 `JUPITER_U566`: levels `1..5` -> `0x60, 0x70, 0x80, 0x90, 0xA0` at byte 2, byte 3 = `7`, date at bytes 9..11, `[12]=1, [13]=1`; only sent on user adjustment |
 | Calibration *(Not auto-sent)* | `0x5B 0x73 b2 b1 04 LE32 cksum ... 0xFF` | Commands `9` (iSS wait), `18` (Follow-Me headlamp), `23` (TSL auto-cancel) |
 | Keyless Challenge | `0x9A 0xF2 ...` | **Detect-only** — `JupiterXonnect` never transmits challenge responses or lock/immobilizer commands |

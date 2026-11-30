@@ -2,6 +2,79 @@
 
 All notable versions of **JupiterXonnect** starting from the initial phone-verified release.
 
+## [0.3.7] - 2026-11-30 *(CSV Trip-IFE Backfill)*
+### Added
+- **Automatic CSV Trip-IFE Recalculation (`RideDatabaseHelper`, `FuelioSyncManager`):**
+  - Added `updateRideFuelMetrics()` and automatic backfill inside `importLegacyRideCsvLogs()` so any existing saved rides in `jupiter_xonnect.db` missing `avg_ife_kmpl` recompute their trip mileage, fuel liters, total cost, and `Rs/km` from their saved raw ECU CSV logs while preserving titles, stars, and attached photos.
+  - Added unit test assertions for `avgIfeKmpl` and `fuelEfficiencyKmplUsed` raw CSV parsing in `FuelioSyncManagerTest`.
+
+## [0.3.6] - 2026-11-30 *(Live ECU Trip-IFE Mileage & Cost Basis)*
+### Changed
+- **Trip Mileage & Cost Calculation (`RideAnalyticsModels`, `RideDatabaseHelper` DB v3, `FuelioSyncManager`, `MainActivity`):**
+  - Switched trip fuel & cost calculation (`effectiveKmpl`) from the cluster's older cumulative Average Fuel Economy (`0x19` byte 8 `AFE`) to the ride's own live ECU **trip IFE average** (`0x19` byte 9 `instantFuelEconomyKmpl` non-zero readings `1..150`, excluding `< 9.0V` key-off capacitor decay frames -> `avgIfeKmpl`), keeping `avgAfeKmpl` strictly as informational cluster telemetry.
+  - Updated DB schema to `DB_VERSION = 3` (`avg_ife_kmpl REAL` column), updated `parseRawTelemetryCsv()` `0x19` extraction, updated **Trips** card details to display **ECU Trip IFE (Avg / Best)** alongside **ECU Cluster AFE (Older Avg)**, and added regression test coverage in `RideAnalyticsModelsTest`.
+
+## [0.3.5] - 2026-11-29 *(VoIP Call Pick/Cut & Voice Assistant Button Call Routing)*
+### Fixed
+- **Voice Assistant Button Picks Up / Cuts Calls (`AssistantAndMediaDispatcher`, `RideForegroundService`):**
+  - Added `resolveCallOrAssistAction()` so pressing the handlebar **Voice Assist** switch (`0x10[12] == 4`) or triggering a silence-gap gesture picks up incoming ringing calls (`CallPhase.RINGING -> acceptCall()`), ends ongoing calls (`CallPhase.ACTIVE -> rejectCall(false)`), and launches Gemini only when `CallPhase.IDLE`.
+  - Logged any unmapped non-zero switch nibble on `0x10[12]` (`Cluster switch unmapped byte 0x..`) for cluster diagnostics.
+- **VoIP Call Answer / Decline / Hang-Up (`RideNotificationListener`, `CallAndSmsManager`, `RideStateStore`):**
+  - Extracted `Notification.EXTRA_ANSWER_INTENT`, `Notification.EXTRA_DECLINE_INTENT`, and `Notification.EXTRA_HANG_UP_INTENT` (plus Answer/Decline/Hang-up action fallbacks) into `CallNotificationActions` so **WhatsApp / Meet / VoIP** calls answer and hang up via `PendingIntent` when cellular `TelephonyManager` is idle, tracked `CallPhase.ACTIVE` on ongoing `CallStyle` notifications, supported cutting simulated active calls, and verified with `AssistantAndMediaDispatcherTest` & `CallAndSmsManagerTest`.
+
+## [0.3.4] - 2026-11-29 *(BLE Reconnect Gap Fix, RX Watchdog & Richer Turn-by-Turn Cues)*
+### Fixed
+- **Eliminated ~67s Reconnect Gaps & Silent GATT Stalls (`ScooterBleTransport`, `RideForegroundService`):**
+  - Reset `reconnectAttempt = 0` upon receiving inbound telemetry / descriptor readiness and shortened backoff steps to `[2, 4, 8, 15, 20, 30]s`.
+  - Added a `15s` GATT connect/discovery watchdog (`connectGatt`) in `ScooterBleTransport`, switched post-connect link priority to `CONNECTION_PRIORITY_BALANCED`, configured `inboundFrames` with `BufferOverflow.DROP_OLDEST`, and added a `10s` `reEnableNotifications()` / `16s` `forceReconnectDrop()` RX silence watchdog plus `START_STICKY` null-intent auto-resume, `csvLock` synchronization, and `runCatching` collection protection.
+- **Richer Turn-by-Turn Navigation Cues & Split ETA/Distance Merging (`ManeuverResolver`, `NavNotificationParser`, `RideNotificationListener`):**
+  - Added short action prefixes (`shortActionTag` e.g. `Turn L`, `Keep R`, `Exit 2`), landmark `"twd ..."` hints, and `"nx ..."` chained turn hints inside `formatClusterCue()`.
+  - Fixed `km left` distance parsing and merged split Maps `RemoteViews` ETA + remaining distance fragments cleanly (`NavNotificationParserTest`).
+
+## [0.3.3] - 2026-11-28 *(SMS-as-Call Filter, Single-Session Rides, Music 0x62/0x63 & Lockscreen Gemini)*
+### Fixed
+- **Prevented Truecaller / Dual-Role SMS Alerts Appearing as Calls (`CallAndSmsManager`, `RideNotificationListener`):**
+  - Added `isIncomingCallNotification()` channel/category/text filtering (`NON_CALL_CATEGORIES`, `NON_RINGING_CHANNEL_MARKERS`, `"caller id active"`, `"missed call"`) and cross-checked `TelephonyManager.CALL_STATE_IDLE` against `CATEGORY_CALL` + call actions (`CallAndSmsManagerTest`).
+- **One Trip & One CSV Per Riding Session (`RideForegroundService`):**
+  - Kept the active ride accumulator and CSV file open (`closeRideCsv(clearPath = false)` + periodic SQLite checkpoints) across scooter key-off / reconnect stops instead of splitting into new rides until manual **Disconnect** or scooter switch; suppressed key-off `7.0V` capacitor-decay noise (`isKeyOffDecay`) in `ActiveRideAccumulator`.
+- **Music Track Display Without DND Banner (`JupiterFrameBuilder`, `RideForegroundService`, `JupiterTelemetryDecoder`):**
+  - Fixed cluster music frames (`musicTitle0x62`, `musicArtist0x63`, `playPauseState0x60`) so song/artist text and play/pause status render properly without sticking on `"Do Not Disturb turned on"`.
+- **Background/Lockscreen Gemini Launch (`VoiceAssistTrampolineActivity`, `AssistantAndMediaDispatcher`, `AndroidManifest`):**
+  - Added translucent `VoiceAssistTrampolineActivity` (`showWhenLocked`, `turnScreenOn`) with Android 14+ `MODE_BACKGROUND_ACTIVITY_START_ALLOWED` PendingIntent launch options and `VOICE_ASSIST` lockscreen routing.
+
+## [0.3.2] - 2026-11-28 *(Standalone APK Build, Telemetry Filters & Navigation Distance/Maneuver Fixes)*
+### Fixed
+- Expanded `NavNotificationParser` / `ManeuverResolver` (`towardText`, `thenHint`, roundabout exits, compressed HUD cues) and `JupiterTelemetryDecoder` (`0x10[12]` `& 0x0F` cluster switch masking with `0x20`/`0x80` ignition flags, `0x11[4]` service reminder check, `0x10[6]` fuel bar low-nibble + reserve handling).
+
+## [0.3.1] - 2026-11-27 *(Navigation Distance/ETA Fix, Fuelio+Photos Sync & Connect Now)*
+### Fixed
+- **Navigation Next-Turn Distance, Total Remaining Distance & ETA (`NavNotificationParser`, `RideNotificationListener`, `RideForegroundService`):**
+  - Fixed Android ICU non-breaking space (`\u00A0` / `\u202F`) and bidi mark normalization so distances (`"550\u00A0m"`, `"4.2\u00A0km"`) and durations (`"12 mins"`, `"1 h 15 mins"`, `"1 hr"`) no longer parse as `0`.
+  - Added `RemoteViews` (`contentView` / `bigContentView`) + `EXTRA_TITLE_BIG` / `EXTRA_INFO_TEXT` / `EXTRA_SUMMARY_TEXT` / `EXTRA_TEXT_LINES` extraction for Google Maps Android notifications, transient value fallback, `rowCount` (`1` vs `2`) in `0x5A 0x4E`, and `250 ms` `0x5B 0x4F` -> `0x5A 0x4E` cluster sequencing.
+  - Updated the **Ride -> Navigation HUD Bridge** card to display Turn Distance, Total Remaining Distance, and ETA together.
+- **Trip Logging Accuracy (`ActiveRideAccumulator`, `RideForegroundService`):**
+  - Filtered `0` / `255` invalid raw sensor sentinels on engine & intake temperatures and out-of-range speed spikes during distance integration; finalized active rides cleanly if reconnect backoff exceeds 20s.
+- **Default Bangalore Petrol Price (`RideRecord.DEFAULT_FUEL_PRICE_INR`):** Updated to `₹111.68/L`.
+
+### Added
+- **Immediate `Connect Now` During Reconnect Backoff (`RideForegroundService`, `MainActivity`):**
+  - Added **Connect Now** buttons in the Top App Bar, **Ride** reconnect banner, and **Connect** tab to cancel any `2s..60s` backoff timer and connect immediately.
+- **Fuelio CSV & Photos Sync + Combined Backup (`FuelioSyncManager`, `RideDatabaseHelper` DB v2):**
+  - Syncs multi-section Fuelio CSVs (`## Vehicle` / `## Log`) and receipt/odometer photos from local storage or **Google Drive** via Android SAF (`Sync Folder`, `Import CSV`, `Scan Local /Fuelio`, `Re-sync Linked`), deduplicates on merge, supports attaching/viewing photos on both Rides and Fuel Fill-Ups, and exports **Fuelio-compatible CSV** or a **Combined Backup `.zip`** (Fuelio CSV + Full ECU Trips CSV + Raw ECU Logs + Photos).
+
+## [0.3.0] - 2026-11-27 *(Handlebar Call Control, Quick Auto-SMS, Full-to-Full Fuel & Persistent Ride Analytics)*
+### Added
+- **Handlebar Call Accept/Reject & Caller ID (`CallAndSmsManager`, `JupiterFrameBuilder`, `RideNotificationListener`):**
+  - Mirrors ringing caller name/number onto the Jupiter 125 cluster via `0x5B 0x43` (`jupiterCaller0x43()` / `clearCaller0x43()`).
+  - Routes handlebar switch codes `0x10[12] = 1/2/3` through `TelecomManager` (`acceptRingingCall()` / `endCall()`) with `TelephonyCallback` + dialer notification fallback and in-app Call Simulation controls.
+- **Quick Auto-SMS (`CallAndSmsManager`, `Controls`):**
+  - Sends configurable `SmsManager` replies when Switch `3` (`Call Reject + SMS`) is pressed or optionally on missed calls, with 15-second recipient deduplication.
+- **Full-to-Full Fuel Economy & Refuel Jump Detector (`FuelAnalyticsCalculator`, `RefuelJumpDetector`, `Trips` tab):**
+  - Calculates exact leg `km/L` and `Rs/km` across full-tank fill-ups while carrying intermediate partial fill-ups cleanly forward, plus stationary `+2` fuel bar jump detection banners.
+- **Persistent SQLite Ride History (`RideDatabaseHelper`, `ActiveRideAccumulator`):**
+  - Automatically checkpoints every 15s and saves every ride locally in `jupiter_xonnect.db` with trip cost, fuel used, max/avg throttle %, engine condition severity & MIL/ISG fault codes, start/avg/max engine temp, min/avg/max intake air temp, MAP/Baro, fuel injection metrics, battery min/avg/max, iSS stats, star/rename/delete actions, and CSV export.
+- **Credits:** Inspired by the handlebar call control, quick auto-SMS, and full-to-full fuel cost/km workflow in `aiyu-ayaan/RideLink`, built cleanly from scratch for `JUPITER_U566`.
+
 ## [0.2.2] - 2026-11-27 *(Cluster Handshake & GATT Serialization Fix)*
 ### Fixed
 - **0x5B 0x4A Keepalive Frame Layout (`JupiterFrameBuilder.kt`):**

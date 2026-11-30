@@ -6,20 +6,24 @@ No TVS account, no TVS cloud telemetry dependency, and no firmware modification 
 
 ---
 
-## Key Capabilities (`v0.2.1`)
+## Key Capabilities (`v0.3.7`)
 
 1. **Drop-Proof BLE GATT Bridge (`ScooterBleTransport`, `RideForegroundService`)**
    - Unfiltered BLE scan ranking `TVSNT*`, `JUPITER*`, and SmartXonnect service UUID (`5456534d-5647-5341-5342-454e544f5251`).
-   - Serialized single-mutex GATT writes (`WRITE_TYPE_NO_RESPONSE`), `MTU 515` negotiation before `discoverServices()`, `connectedDevice` foreground service (`PARTIAL_WAKE_LOCK`), and exponential reconnect backoff (`2s..60s`).
+   - Serialized single-mutex GATT writes, `MTU 515` negotiation, `connectedDevice` foreground service (`PARTIAL_WAKE_LOCK`), `15s` connect/discovery watchdog, `10s/16s` RX silence watchdog, `START_STICKY` auto-resume, and exponential reconnect backoff (`2s..30s`, reset on reconnect).
 2. **Turn-by-Turn Navigation HUD (`NavNotificationParser`, `RideNotificationListener`)**
-   - Mirrors active turn arrows, distances, ETA, and compressed street lines (`0x5A 0x4E` + `0x5B 0x4F`) from **Google Maps**, **Waze**, **Organic Maps**, **OsmAnd**, and **Mappls** with `12s` anti-flicker debounce.
+   - Mirrors active turn arrows, short action tags, roundabout exits, landmark (`twd`) & follow-up (`nx`) hints, turn distance, total remaining distance, and ETA (`0x5A 0x4E` + `0x5B 0x4F`) from **Google Maps**, **Waze**, **Organic Maps**, **OsmAnd**, and **Mappls** with `12s` anti-flicker debounce and split `RemoteViews` merging.
 3. **Universal Music Display (`MediaSessionTracker`)**
-   - Reads active `MediaSession` metadata plus AndroidX `Media3` / `MediaStyle` transport notifications (verified live with **Apple Music v7.0.3**, **Spotify**, **YouTube Music**) and sends sanitized 17-character text rows (`0x5B 0x4C` / `0x5B 0x63`), plus optional experimental native frames (`0x60` / `0x61` / `0x65`).
+   - Reads active `MediaSession` metadata plus AndroidX `Media3` / `MediaStyle` transport notifications (**Apple Music**, **Spotify**, **YouTube Music**) and sends sanitized 17-character text rows (`0x5B 0x62` / `0x5B 0x63`) + play/pause & volume status (`0x60`), plus optional album frames (`0x61`).
    - Routes inbound `0x6B` cluster media controls (`Play/Pause/Next/Prev/Vol+/Vol-`) to Android `AudioManager`.
-4. **Gemini Power-Button Voice Overlay (`AssistantAndMediaDispatcher`)**
-   - Triggers Google's floating Gemini hands-free overlay (`ACTION_VOICE_SEARCH_HANDS_FREE` -> `FloatyActivity`, identical to holding the phone's power button) with lockscreen wake (`EXTRA_SECURE` + screen-wake lock) when you press Voice Assist (`0x10` switch=`4` or silence-gap double-tap/hold).
-5. **Full ECU Engine Diagnostics & `Capture Snapshot` (`JupiterTelemetryDecoder`, `RideSnapshotExporter`)**
-   - Decodes `0x10`, `0x11`, `0x18`, `0x19` telemetry frames including Throttle (`0.5%` steps), Engine Load, Injection Time (`us`/`ms`), Accumulated Injection Time, Injection Volume, Engine & Intake Air Temps, MAP/Baro, Battery Voltage, Instant/Avg Fuel Economy, DTE, Idle Start-Stop (`iSS`) count & duration, MIL/ISG blink codes, Software/Model/Theme IDs, and **`0x11[17]` Capture Screenshot** snapshots saved as shareable PNGs + ride CSV logs.
+4. **Handlebar Call Control, VoIP `CallStyle`, Caller ID & Quick Auto-SMS (`CallAndSmsManager`)**
+   - Mirrors ringing caller ID onto the Jupiter 125 cluster (`0x5B 0x43`) while filtering out Truecaller SMS and non-ringing alerts.
+   - Handles both cellular (`TelecomManager`) and VoIP calls (**WhatsApp**, **Meet**) via extracted `CallStyle` `Answer`/`Decline`/`Hang-up` `PendingIntent`s: supports dedicated switch codes `0x10[12] = 1/2/3` **and** pressing the **Voice Assist** switch (`4` or silence-gap gesture) to pick up ringing calls or cut active calls, plus Quick Auto-SMS replies (`SmsManager`).
+5. **Gemini Power-Button Voice Overlay (`AssistantAndMediaDispatcher`, `VoiceAssistTrampolineActivity`)**
+   - Launches Google's floating Gemini hands-free overlay (`ACTION_VOICE_SEARCH_HANDS_FREE` -> `FloatyActivity`) via a `showWhenLocked`/`turnScreenOn` trampoline activity (Android 14–17 BAL-safe) whenever no call is active.
+6. **Full ECU Diagnostics, Live Trip-IFE Cost/km & Fuelio Sync (`RideDatabaseHelper`, `RideAnalyticsModels`, `FuelioSyncManager`)**
+   - Decodes `0x10`, `0x11`, `0x18`, `0x19` telemetry frames including Throttle (`0.5%` steps), Fuel Injection stats, Engine & Intake Air Temperatures, Battery Voltage (ignoring `<9.0V` key-off decay), Instant/Avg Fuel Economy, DTE, `iSS`, `MIL`/`ISG` blink codes, and `0x11[17]` Capture Screenshot PNG export.
+   - Combines key-off/key-on segments into **one trip & one raw CSV per phone session**, records every ride locally in SQLite (`jupiter_xonnect.db` v3) using the **live ECU trip IFE average (`avgIfeKmpl`)** for accurate trip fuel & cost (`Rs` & `Rs/km`), supports Fuelio CSV/photo + `.zip` backup sync (`SAF`), and auto-backfills existing CSV logs on startup.
 
 ---
 
@@ -38,10 +42,17 @@ Inside **JupiterXonnect -> Connect**, grant all 4 readiness checks for reliable 
 
 ## Tabs
 
-- **Ride:** Primary speed/RPM/fuel/battery/odometer/Trip F/DTE/AFE tiles, Now Playing bridge, Navigation HUD bridge, and Gemini trigger test.
+- **Ride:** Primary speed/RPM/fuel/battery/odometer/Trip F/DTE/AFE tiles, live active ride cost/throttle/temperature summary, refuel jump alert banner, incoming call & quick auto-SMS card, Now Playing bridge, Navigation HUD bridge, and Gemini trigger test.
+- **Trips:** Persistent SQLite ride history (cost, max throttle, engine condition, engine & intake temperatures, expandable full ECU details, star/rename/delete, CSV export) + Full-to-Full fuel fill-up tracker (`km/L` & `Rs/km`).
 - **ECU:** Full `0x10`/`0x11`/`0x18`/`0x19` engine, fuel injection, iSS, fault/blink code, and `0x11[17]` Capture Screenshot PNG export (`Load Sample ECU` & `Capture & Share`).
-- **Connect:** Anti-disconnect permission readiness & unfiltered nearby BLE scanner.
-- **Controls:** Auto-reconnect, navigation mirroring, music frame mode, Gemini voice switch routing, Find My Scooter (`0x4A[17]`), cluster brightness (`0x5A 0xF1`), custom rider greeting (`0x5B 0x52`), and real-time TX/RX `Live BLE Frame Log`.
+- **Connect:** Anti-disconnect, Call Control, and Quick Auto-SMS readiness checks + unfiltered nearby BLE scanner.
+- **Controls:** Auto-reconnect, navigation mirroring, music frame mode, Gemini voice switch routing, handlebar call accept/reject & quick auto-SMS template, default fuel price, Find My Scooter (`0x4A[17]`), cluster brightness (`0x5A 0xF1`), custom rider greeting (`0x5B 0x52`), and real-time TX/RX `Live BLE Frame Log`.
+
+---
+
+## Credits & Acknowledgements
+
+- **[aiyu-ayaan/RideLink](https://github.com/aiyu-ayaan/RideLink):** Inspired the handlebar Call Accept/Reject switch UX, Quick Auto-SMS reply workflow, full-to-full fuel cost/km calculation, and persistent local ride analytics features. Implemented cleanly from scratch in `JupiterXonnect` using standard Android `TelecomManager` / `SmsManager` / `SQLiteOpenHelper` APIs and expanded for TVS `JUPITER_U566` full ECU telemetry.
 
 ---
 
