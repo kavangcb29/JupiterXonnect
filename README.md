@@ -2,192 +2,139 @@
 
 # JupiterXonnect
 
-**Independent OLED Cockpit & BLE Telemetry Companion for the 2025 TVS Jupiter 125 SmartXonnect (`JUPITER_U566`)**
+**Independent OLED Cockpit & Telemetry Suite for the 2025 TVS Jupiter 125 (`U566`)**
 
-[![Version](https://img.shields.io/badge/version-v0.5.0-38BDF8?style=for-the-badge)](CHANGELOG.md)
-[![Android](https://img.shields.io/badge/Android-12%2B%20(SDK%2035)-34D399?style=for-the-badge&logo=android&logoColor=white)](app/build.gradle.kts)
-[![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](app/src/main/java/dev/jupiter/xonnect/ui/MainActivity.kt)
-[![Tests](https://img.shields.io/badge/JVM%20Tests-85%20Passing-34D399?style=for-the-badge)](app/src/test/java/dev/jupiter/xonnect)
-[![No OEM Cloud](https://img.shields.io/badge/TVS%20Cloud-Not%20Required-F59E0B?style=for-the-badge)](docs/PROTOCOL.md)
+[![Release](https://img.shields.io/github/v/release/kavangcb29/JupiterXonnect?style=for-the-badge&color=38BDF8)](https://github.com/kavangcb29/JupiterXonnect/releases/latest)
+[![Android 12+](https://img.shields.io/badge/Android-12%2B%20(SDK%2035)-34D399?style=for-the-badge&logo=android&logoColor=white)](app/build.gradle.kts)
+[![Kotlin + Compose](https://img.shields.io/badge/Kotlin-Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](app/src/main/java/dev/jupiter/xonnect/ui/MainActivity.kt)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-85%20Passing-34D399?style=for-the-badge)](app/src/test/java/dev/jupiter/xonnect)
 
-*Direct BLE GATT telemetry, turn-by-turn Maps HUD mirroring, VoIP/cellular Caller ID, Songs-Primary handlebar switch controls, full ECU analytics, proactive maintenance reminders, and 3-layer Google Drive backup — with zero TVS account or OEM cloud dependency.*
+No TVS account. No cloud dependency. No cluster firmware flashing.<br/>
+Just your phone, a clean OLED cockpit, and direct Bluetooth access to your scooter.
+
+<br/>
+
+<img src="docs/screenshots/showcase.png" alt="JupiterXonnect v0.5.0 — 5-Tab OLED Cockpit Showcase" width="100%" />
 
 </div>
 
 ---
 
-## App Showcase (`v0.5.0`)
+## What Stands Out
 
-<p align="center">
-  <img src="docs/screenshots/showcase.png" alt="JupiterXonnect v0.5.0 — 5-Tab OLED Cockpit Showcase" width="100%" />
-</p>
+### **1. Direct Scooter Link — Zero Standby Drain**
+Connects straight to `TVSNT0FHB1790` / `TVSHD0FHB1790` over BLE without logging into any OEM service.<br/>
+<sub>Holds wake-locks only while riding; drops to zero-wakelock hardware `ScanFilter` + `CompanionDeviceManager` standby when parked, waking automatically on key-on.</sub>
 
-| Home (Cockpit & HUD) | Trips & Fuel Economy | Analytics & 1 Hz Charts | ECU Diagnostics | Settings & Drive Backup |
-| :---: | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/home.png" alt="Home Cockpit Screen" width="180" /> | <img src="docs/screenshots/trips.png" alt="Trips & Fuel Screen" width="180" /> | <img src="docs/screenshots/analytics.png" alt="Analytics Charts Screen" width="180" /> | <img src="docs/screenshots/ecu.png" alt="ECU Diagnostics Screen" width="180" /> | <img src="docs/screenshots/settings.png" alt="Settings & Drive Sync Screen" width="180" /> |
+### **2. Turn-by-Turn HUD That Never Gets Crowded Out**
+Streams **Google Maps**, **Waze**, **OsmAnd**, and **Mappls** turns (`LFT<- 500M`, ETA, remaining distance) to the cluster on a `1.5s` cadence.<br/>
+<sub>Cluster music frames pause automatically whenever a route or phone call is active so turns and Caller ID always win.</sub>
+
+### **3. Songs-Primary Handlebar Controls + Gemini**
+Your physical switch works natively while riding: **1x** Play/Pause, **2x** Next, **3x** Previous, **Press & Hold** for **Gemini**.<br/>
+<sub>When a Cellular, WhatsApp, or Meet call rings, switch controls isolate strictly to **Accept / Reject / Auto-SMS** with profile photo Caller ID.</sub>
+
+### **4. True Fuel-Injection Mileage & 1 Hz Ride Charts**
+Computes real per-ride economy (`km/L` and `₹/km`) directly from ECU fuel-injection readings (`avgIfeKmpl`) alongside thermal & iSS curves.<br/>
+<sub>Includes **Jupiter-only Fuelio CSV sync** (ignores your other vehicles and skips heavy receipt photos) plus proactive Service, Insurance & PUC alerts.</sub>
+
+### **5. 3-Layer Vault Across Phone Upgrades**
+Rides and fuel records stay protected across APK updates and lost phones.<br/>
+<sub>Combines Android Auto Backup (`allowBackup`), post-ride + 24h **Google Drive (`drive.file`)** cloud sync with 1-tap restore, and local PC backup scripts.</sub>
 
 ---
 
-## Version Evolution (`v0.1.0` → `v0.5.0`)
+## Inside the 5 Tabs
+
+| Home | Trips | Analytics | ECU | Settings |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/home.png" alt="Home Cockpit" width="175" /> | <img src="docs/screenshots/trips.png" alt="Trips & Fuel" width="175" /> | <img src="docs/screenshots/analytics.png" alt="Analytics" width="175" /> | <img src="docs/screenshots/ecu.png" alt="ECU Diagnostics" width="175" /> | <img src="docs/screenshots/settings.png" alt="Settings" width="175" /> |
+| <sub>Cluster odo, fuel, temp, quick actions, Maps, Calls & Media</sub> | <sub>Ride history, Service alerts, Fuelio CSV sync & Drive backup</sub> | <sub>Per-day, Weekly & Monthly charts + 1 Hz ride scrubber</sub> | <sub>Live `0x10..0x19` sensors, MIL/ISG faults & snapshot PNG</sub> | <sub>Scooter link, `6/6` readiness, calibration & BLE frame logs</sub> |
+
+---
+
+## How `JupiterXonnect` Evolved
 
 ```mermaid
 flowchart LR
-    v020["v0.1.0 – v0.2.2<br/>Core BLE GATT, MTU 515,<br/>0x4A Fix & Capture Snapshot"] --> v035["v0.3.0 – v0.3.5<br/>SQLite Rides, Calls/Auto-SMS,<br/>Maps HUD, Watchdogs & VoIP"]
-    v035 --> v041["v0.3.6 – v0.4.1<br/>Live Trip-IFE Mileage,<br/>Songs Primary & Nav/Call Isolation"]
-    v041 --> v043["v0.4.2 – v0.4.3<br/>Zero-Wakelock CDM Standby,<br/>P0 Fixes & 5-Tab OLED UI"]
-    v043 --> v050["v0.5.0<br/>3-Layer Google Drive Auto-Backup<br/>& Jupiter-Only Fuelio CSV Sync"]
+    A["v0.1 – v0.2<br/>BLE Reverse-Engineering<br/>MTU 515 & 0x4A Fix"] --> B["v0.3<br/>Calls, Maps HUD,<br/>Fuelio & SQLite Rides"]
+    B --> C["v0.4.0 – v0.4.1<br/>Trip-IFE Mileage &<br/>Songs-Primary Switch"]
+    C --> D["v0.4.2 – v0.4.3<br/>Zero-Wakelock Standby<br/>& 5-Tab OLED UI"]
+    D --> E["v0.5.0<br/>Google Drive Auto-Backup<br/>& Jupiter-Only Fuelio"]
 ```
 
-| Version | Milestone | Key Engineering Upgrades |
-| --- | --- | --- |
-| **`v0.1.0 – v0.2.2`** | Core BLE HUD & ECU | Unfiltered `JUPITER_U566` scanner, `MTU 515`, `writeMutex`, `0x5B 0x4A` keepalive layout fix, `0x10`/`0x11`/`0x18`/`0x19` decoding, `0x11[17]` Capture Snapshot PNG export |
-| **`v0.3.0 – v0.3.5`** | Calls, Nav, Fuel & Resilience | SQLite ride history (`jupiter_xonnect.db`), `TelecomManager` + `CallStyle` VoIP pick/cut, Quick Auto-SMS, ICU/bidi `NavNotificationParser` + `RemoteViews`, `[2..30]s` reconnect + `10s/16s` RX watchdogs, `VoiceAssistTrampolineActivity` |
-| **`v0.3.6 – v0.4.1`** | Trip IFE & Modular Bridges | ECU Trip-IFE mileage (`avgIfeKmpl`), modular `nav.*`/`calls.*`/`voice.*` packages, **`Songs Primary`** default handlebar gestures (`1x` Play/Pause, `2x` Next, `3x` Prev, `Hold` Gemini), album art + live `mm:ss` progress |
-| **`v0.4.2`** | Deep Research Audit & P0 Fixes | Eliminated parked wake-lock drain via `BluetoothLeScanFilter` + `CompanionDeviceManager`, `30 ms` fast-connect handshake, removed `LIMIT 200` DB cap, fixed `calibrationUpdate0x73()`, added opt-in `0x5C`/`0x5D` weather & `docs/RESEARCH_REPORT.md` |
-| **`v0.4.3`** | 5-Tab OLED Cockpit UI Overhaul | Split into **Home**, **Trips**, **Analytics**, **ECU**, and **Settings** tabs; Weekly/Monthly/Per-Day + 1 Hz charts; `6/6` Phone Readiness hub; inner **Live BLE Frame Logs** screen; proactive Service, Insurance & PUC alerts |
-| **`v0.5.0`** | Cloud Backup & Clean Fuelio Sync | **3-Layer Backup** (`allowBackup="true"`, Google Drive REST API v3 post-ride + 24h `WorkManager` sync, 1-tap restore, Copy SHA-1, PC `scripts/safe_install.ps1`), content-first `"Jupiter"` Fuelio CSV filtering without photo bloat |
+- **Era 1 (`v0.1 – v0.2`):** Mapped `JUPITER_U566` GATT frames, fixed `0x5B 0x4A` keepalives, serialized writes, and decoded `0x10..0x19` ECU + `0x11[17]` Capture Snapshot PNGs.
+- **Era 2 (`v0.3`):** Added persistent SQLite ride logs, `TelecomManager` + WhatsApp/Meet `CallStyle` pick/cut, Auto-SMS, ICU/bidi `NavNotificationParser`, Fuelio sync, and `10s/16s` BLE watchdogs.
+- **Era 3 (`v0.4.0 – v0.4.1`):** Switched mileage from cumulative cluster AFE to live ECU Trip-IFE (`avgIfeKmpl`), modularized nav/calls/voice bridges, and rolled out **Songs Primary** + album art & `mm:ss` progress.
+- **Era 4 (`v0.4.2 – v0.4.3`):** Audited against 21 TVS community repos ([`docs/RESEARCH_REPORT.md`](docs/RESEARCH_REPORT.md)) — dropped parked wake-locks, fixed `LIMIT 200` / `0x73` calibration / call-latch bugs, added opt-in `0x5C`/`0x5D` weather, split the UI into 5 OLED cockpit tabs, and added proactive Service/Insurance/PUC notifications.
+- **Era 5 (`v0.5.0`):** Built the **3-Layer Google Drive Auto-Backup** (`drive.file` + `WorkManager`), PC safety scripts, and content-first `"Jupiter"` Fuelio CSV-only sync.
 
 ---
 
-## Key Capabilities (`v0.5.0`)
+<details>
+<summary><b>Handlebar Switch Quick Map &amp; Real-World Timing (<code>0x10[12]</code>)</b></summary>
 
-1. **Zero-Wakelock BLE Bridge (`ScooterBleTransport`, `ScooterCompanionManager`, `RideForegroundService`)**
-   - Unfiltered BLE scan prioritizing `TVSNT*` / `TVSHD*` / `JUPITER*` (`5456534d-5647-5341-5342-454e544f5251`), auto-connect on app start, `30 ms` post-CCCD fast-connect handshake (`0x5B 0x4A` + `0x5B 0x52`), `15s` discovery watchdog, and `10s/16s` RX silence self-recovery.
-   - `PARTIAL_WAKE_LOCK` is held **only** while the GATT link is live (2h safety ceiling); when parked with ignition off, drops into zero-wakelock hardware `BluetoothLeScanFilter` + Android `CompanionDeviceManager` presence wake-up.
-2. **Navigation HUD (`dev.jupiter.xonnect.nav.*`)**
-   - Combines turn-arrow bitmap recognition (`NavIconClassifier` + `MapsTurnIconReader` for Google Maps 26.x), `ProgressStyle` countdowns (`NavRouteTracker`), and text parsing (`NavNotificationParser`) for **Google Maps**, **Waze**, **Organic Maps**, **OsmAnd**, and **Mappls**.
-   - `NavClusterSender` pushes `0x5B 0x4F` + `180 ms` + `0x5A 0x4E` (`rows=1`, `<1000 m` arrow countdowns) every `1.5s` while holding cluster music writes so turn updates never miss the cluster's ~3.5–4s watchdog.
-3. **Calling, Caller ID & VoIP Priority (`dev.jupiter.xonnect.calls.*`)**
-   - Fuses `ACTION_PHONE_STATE_CHANGED`, `TelephonyCallback`, `CallStyle` notifications (**Cellular, WhatsApp, Meet**), and `ContactsContract` photos (`CallControlManager`, `CallNotificationExtractor`).
-   - Broadcasts `0x5B 0x43` every `500 ms` while ringing, isolates switches `1/2/3/4` exclusively to calls while active, and clears on answer/end with a release-edge latch guard (`wasCallPhaseActive`).
-4. **Voice Assistant & Handlebar Switch (`dev.jupiter.xonnect.voice.*`, `ClusterSwitchGestureTracker`)**
-   - **Songs Primary** default on `0x10[12] == 4`: **1x** Play/Pause, **2x** Next Song, **3x** Previous Song, **Press & Hold (`2.4 s`)** Gemini (`Voice + Songs` and `Voice Only` selectable).
-   - Supports `Auto`, `Gemini`, `Google Hands-Free`, and `System` assistant targets with lockscreen/BAL trampoline (`VoiceAssistTrampolineActivity`).
-5. **Now Playing, ECU Analytics & Proactive Maintenance (`MediaSessionTracker`, `dev.jupiter.xonnect.data.*`)**
-   - Mirrors active tracks (`0x5B 0x62` Title, `0x5B 0x63` Artist, `0x5B 0x60` State + volume) with album art, animated `mm:ss` progress bar, and position-aware `Previous` rewind in **Home**.
-   - Full `0x10`/`0x11`/`0x18`/`0x19` telemetry, iSS stop stats, min/avg/max engine & intake temps, **Analytics** weekly/monthly/daily + 1 Hz scrubber charts, manual Calibration (`0x5B 0x73` / `0x5A 0x37`), `0x11[17]` Capture Snapshot PNG export, and scheduled **Service, Insurance & PUC** alerts (`MaintenanceReminderScheduler`).
-6. **3-Layer Cloud Backup & Jupiter-Only Fuelio Sync (`dev.jupiter.xonnect.backup.*`, `FuelioSyncManager`)**
-   - **Layer 1:** Android Auto Backup (`allowBackup="true"`) scoped to SQLite DB + prefs (`<cloud-backup>` < 25 MB) with raw CSVs & photos preserved in `<device-transfer>`.
-   - **Layer 2 & 3:** Google Drive REST v3 (`drive.file`, `JupiterXonnect Backups/`) streaming uploads (`jupiter_xonnect_backup_latest.zip`, `jupiter_trips_full_ecu.csv`, `fuelio_logs.csv`, `jupiter_settings.json`) triggered automatically after rides and every 24h via `WorkManager`, plus 1-tap **Restore Drive**.
-   - **Clean Fuelio Sync:** Scans `.csv` files content-first (`## Vehicle` section + filename) and imports **only logs matching `Jupiter`** (even if exported as `car-1-sync.csv`), skipping other vehicles and omitting receipt photo downloads.
+<br/>
 
----
+| Action | While Calling (`RINGING` / `ACTIVE`) | While Idle (`Songs Primary`, Default) | Timing Behavior |
+| --- | --- | --- | --- |
+| **1x Press** | Pick up ringing / End active call | **Play / Pause** | Scooter filter + `1.2 s` quiet gap |
+| **2x Press** | Bypassed (Call priority only) | **Next Song** | Scooter delays + `1.2 s` gap after 2nd release |
+| **3x Press** | Bypassed (Call priority only) | **Previous Song** | Instant (`0 ms` extra wait) on 3rd press |
+| **Hold (`2.4 s`)** | Ignored inside `2.2 s` post-accept guard | **Launch Gemini / Assistant** | ~1.5–2.0 s cluster hold + `2.4 s` app hold |
+| **Switch `1 / 2 / 3`** | Accept (`1`) / Reject (`2`) / Reject+SMS (`3`) | Optional headset hook fallback | Immediate on rising edge |
 
-## 5-Tab Navigation Overview
+Switch modes anytime (**Songs Primary**, **Voice + Songs**, **Voice Only**) in **Settings**. For Google Drive OAuth (`drive.file`) and Gemini lockscreen setup, see **[docs/HANDLEBAR_AND_MEDIA_FAQ.md](docs/HANDLEBAR_AND_MEDIA_FAQ.md)**.
 
-| Tab | Purpose |
-| --- | --- |
-| **Home** | Live Digital Cluster (`ODO`, `Speed`, `RPM`, `Fuel`, `Battery`, `Trip F`, `IFE`), Navigation HUD mirror, Now Playing & Audio/Voice controls, Active Call banner |
-| **Trips** | Saved Ride History with search/filter chips, Full-to-Full Fuel Economy & `+ Fill-Up`, Service countdown card, Fuelio CSV-only sync & Google Drive backup controls |
-| **Analytics** | Weekly, Monthly & Per-Day mileage/speed/distance trends + interactive 1 Hz single-ride telemetry scrubber charts |
-| **ECU** | Real-time `0x10`/`0x11`/`0x18`/`0x19` sensor grid, MIL/ISG blink diagnostics, offline Sample ECU preview, `0x11[17]` Capture Snapshot PNG export |
-| **Settings** | BLE Scooter scanner & saved link, `6/6` Phone Readiness checks + CDM companion setup, Voice/Nav/Music/Weather (`0x5C`/`0x5D`) preferences, Cluster Calibration (`0x5B 0x73`), Google Drive Auto-Backup, inner **Live BLE Frame Logs** screen |
+</details>
 
----
+<details>
+<summary><b>Codebase Structure &amp; Package Layout</b></summary>
 
-## Project Structure
+<br/>
 
 ```text
 app/src/main/java/dev/jupiter/xonnect/
-├── backup/
-│   ├── GoogleDriveBackupCoordinator.kt   # WorkManager post-ride & 24h sync + Drive restore
-│   └── GoogleDriveRestClient.kt          # Pure HttpURLConnection Drive v3 streaming client
-├── ble/
-│   ├── ClusterSwitchGestureTracker.kt    # Songs Primary / Voice+Songs / Voice Only FSM
-│   ├── ScooterBleTransport.kt            # Serialized GATT client + hardware ScanFilter wake
-│   ├── ScooterCompanionManager.kt        # Android CompanionDeviceManager presence observer
-│   └── SilenceGapDetector.kt             # 1 Hz pulse gap helper
-├── bridges/
-│   ├── MediaSessionTracker.kt            # MediaSession + Media3 metadata & progress bridge
-│   ├── RideNotificationListener.kt       # Maps / VoIP CallStyle / Media listener + rebind
-│   └── RideSnapshotExporter.kt           # 0x11[17] shareable PNG card renderer
-├── calls/
-│   ├── CallClusterSender.kt              # 0x5B 0x43 Caller ID broadcaster
-│   ├── CallControlManager.kt             # TelecomManager + CallStyle PendingIntent control
-│   ├── CallModels.kt                     # Call state models
-│   └── CallNotificationExtractor.kt      # Contact name + circular avatar extractor
-├── data/
-│   ├── FuelioSyncManager.kt              # Jupiter-only Fuelio CSV sync, ZIP backup & ECU CSVs
-│   ├── MaintenanceReminderScheduler.kt   # Service (km/date), Insurance & PUC notifications
-│   ├── RideAnalyticsModels.kt            # HomeScooterStats, FuelAnalytics, EngineHealthEvaluator
-│   ├── RideChartAnalyzer.kt              # Telemetry trace & aggregation math
-│   └── RideDatabaseHelper.kt             # SQLite DB v4 (rides + fuel_logs)
-├── nav/
-│   ├── NavClusterSender.kt               # 0x5B 0x4F + 0x5A 0x4E watchdog-safe sender
-│   ├── NavIconClassifier.kt              # Google Maps 26.x bitmap arrow classifier
-│   ├── NavModels.kt                      # ParsedNavStep models
-│   ├── NavNotificationParser.kt          # ICU/bidi & RemoteViews Maps/Waze/OsmAnd parser
-│   └── NavRouteTracker.kt                # ProgressStyle countdown tracker
-├── protocol/
-│   ├── JupiterFrameBuilder.kt            # Outbound 0x4A/0x4E/0x4F/0x5C/0x5D/0x60..63/0x73/0xF1
-│   ├── JupiterTelemetryDecoder.kt        # Inbound 0x10/0x11/0x18/0x19/0x37/0x6B/0x9AF2 decoder
-│   ├── JupiterTextSanitizer.kt           # Cluster-safe ASCII/UTF-8 truncation
-│   ├── ManeuverResolver.kt               # Turn cue formatter & pictogram IDs
-│   └── SmartXonnectConstants.kt          # GATT UUIDs & opcodes
-├── service/
-│   ├── PhoneStatusTelemetryProvider.kt   # Signal, battery bucket & opt-in Open-Meteo weather
-│   └── RideForegroundService.kt          # Connected-device foreground coordinator + 1 Hz CSV log
-├── state/
-│   └── RideStateStore.kt                 # StateFlow store & SharedPreferences persistence
-├── ui/
-│   ├── AnalyticsTab.kt                   # Weekly / Monthly / Daily analytics tab
-│   ├── CockpitComponents.kt              # OLED cockpit surfaces & palettes
-│   ├── MainActivity.kt                   # 5-tab host, Home/Trips/ECU UI, Drive OAuth launcher
-│   ├── RideTelemetryCharts.kt            # Interactive Canvas/SVG-style 1 Hz ride charts
-│   └── SettingsTab.kt                    # Settings hub, readiness checks, Drive card, BLE logs
-└── voice/
-    ├── HandlebarSwitchRouter.kt          # Strict Call vs Gesture arbiter
-    ├── VoiceAssistantLauncher.kt         # Gemini / Assistant BAL-safe dispatcher
-    ├── VoiceAssistantTarget.kt           # Selectable assistant targets
-    └── VoiceAssistTrampolineActivity.kt  # Lockscreen wakeup trampoline
-scripts/
-├── backup_phone.ps1                      # Snapshot SQLite DB, prefs, CSVs & photos to PC
-├── restore_phone.ps1                     # Restore a PC backup snapshot safely onto the device
-└── safe_install.ps1                      # Backup -> Unit Tests & Build -> adb install -r -d -> Backup
+├── backup/     GoogleDriveRestClient.kt, GoogleDriveBackupCoordinator.kt
+├── ble/        ScooterBleTransport.kt, ScooterCompanionManager.kt, ClusterSwitchGestureTracker.kt, SilenceGapDetector.kt
+├── bridges/    RideNotificationListener.kt, MediaSessionTracker.kt, RideSnapshotExporter.kt
+├── calls/      CallControlManager.kt, CallClusterSender.kt, CallNotificationExtractor.kt, CallModels.kt
+├── data/       FuelioSyncManager.kt, RideDatabaseHelper.kt, RideAnalyticsModels.kt, RideChartAnalyzer.kt, MaintenanceReminderScheduler.kt
+├── nav/        NavNotificationParser.kt, NavIconClassifier.kt, NavRouteTracker.kt, NavClusterSender.kt, NavModels.kt
+├── protocol/   JupiterFrameBuilder.kt, JupiterTelemetryDecoder.kt, ManeuverResolver.kt, JupiterTextSanitizer.kt, SmartXonnectConstants.kt
+├── service/    RideForegroundService.kt, PhoneStatusTelemetryProvider.kt
+├── state/      RideStateStore.kt
+├── ui/         MainActivity.kt, SettingsTab.kt, AnalyticsTab.kt, RideTelemetryCharts.kt, CockpitComponents.kt
+└── voice/      HandlebarSwitchRouter.kt, VoiceAssistantLauncher.kt, VoiceAssistantTarget.kt, VoiceAssistTrampolineActivity.kt
+
+scripts/        backup_phone.ps1, restore_phone.ps1, safe_install.ps1
 ```
 
----
+</details>
 
-## Handlebar Switch Controls (`Songs Primary` Default)
+<details>
+<summary><b>Build, Unit Tests &amp; Safe In-Place Install</b></summary>
 
-| Handlebar Action (`0x10[12]`) | While Calling (`RINGING` / `ACTIVE`) | While Idle (`Songs Primary`, Default) | Typical Timing (Scooter + App) |
-| --- | --- | --- | --- |
-| **1x Click** (`Voice` switch) | Picks up ringing call / Ends active call (`2.2 s` post-accept guard) | **Play / Pause** (`TOGGLE`) | Cluster switch delay + `1.2 s` quiet gap after release |
-| **2x Click** (`Voice` switch) | Bypassed (Call priority only) | **Next Song** (`NEXT`) | Cluster delays + `1.2 s` quiet gap after 2nd release |
-| **3x Click** (`Voice` switch) | Bypassed (Call priority only) | **Previous Song** (`PREVIOUS`) | **Instant (`0 ms` extra wait)** on 3rd press edge |
-| **Press & Hold** (`Voice` switch) | Ignored inside post-accept grace | **Open Gemini / Assistant** | ~1.5–2.0 s scooter filter + `2.4 s` app hold = **~3.5–4.5 s total** |
-| **Switch `1 / 2 / 3`** | Accept (`1`) / Reject (`2`) / Reject + Auto-SMS (`3`) | Headset hook fallback only if call control off | Immediate on rising edge |
+<br/>
 
-For permission setup (Google Drive OAuth `drive.file`, Gemini lockscreen launch, Apple Music/Spotify rewind notes, and cluster media limits), see **[docs/HANDLEBAR_AND_MEDIA_FAQ.md](docs/HANDLEBAR_AND_MEDIA_FAQ.md)**.
-
----
-
-## Build, Test & Safe Phone Install
-
-Requires Android SDK Platform 35, JDK 17+, and Gradle (wrapper included).
+Requires Android SDK Platform 35, JDK 17+, and Gradle (wrapper included):
 
 ```bash
-# Run all 85 JVM unit tests + build debug APK
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-**Important for preserving live ride data:** Never run `connectedDebugAndroidTest` against a phone carrying real ride logs because Android Gradle Plugin's test teardown uninstalls `dev.jupiter.xonnect`. Instead, deploy updates safely in-place via:
+Never run `connectedDebugAndroidTest` on a phone carrying live ride data (Gradle test teardown uninstalls the package). Deploy updates safely in-place:
 
 ```powershell
-# Backs up phone DB/prefs/logs to backups/ -> runs tests & builds -> installs with adb install -r -d -> takes post-install backup
 powershell -ExecutionPolicy Bypass -File .\scripts\safe_install.ps1
 ```
 
-### Documentation
-- **[CHANGELOG.md](CHANGELOG.md)** — Complete release history (`v0.2.0` → `v0.5.0`)
-- **[docs/PROTOCOL.md](docs/PROTOCOL.md)** — SmartXonnect `JUPITER_U566` byte maps (`0x10..0x19`, `0x4A`, `0x4E/4F`, `0x5C/5D`, `0x60..63`, `0x73`)
-- **[docs/ROADMAP.md](docs/ROADMAP.md)** — Implemented milestones and upcoming features
-- **[docs/RESEARCH_REPORT.md](docs/RESEARCH_REPORT.md)** — Deep-dive audit across 21 TVS community repositories & Android 14–16 platform behavior
-- **[docs/HANDLEBAR_AND_MEDIA_FAQ.md](docs/HANDLEBAR_AND_MEDIA_FAQ.md)** — How-To guide, timing breakdown & FAQ
+</details>
 
 ---
 
-## Credits & Safety Boundaries
-- Inspired in part by open-source TVS research including **[aiyu-ayaan/RideLink](https://github.com/aiyu-ayaan/RideLink)**, **[sameeramperera/Disha](https://github.com/sameeramperera/Disha)**, **[athulkrishna2015/TVSRideCompanion](https://github.com/athulkrishna2015/TVSRideCompanion)**, **[Heshan01/TVS-Raider-Navigation](https://github.com/Heshan01/TVS-Raider-Navigation)**, and **[mohammed-Araf/TVS-Ronin-App](https://github.com/mohammed-Araf/TVS-Ronin-App)**.
-- Never modifies or flashes OEM instrument cluster firmware.
-- Keyless challenge frames (`0x9A 0xF2`) are strictly detect-only; no lock/unlock, immobilizer, or ECU tuning commands are ever sent.
+## Reference Docs & Credits
+
+- **[Releases & Changelog](CHANGELOG.md)** · **[Protocol Spec (`JUPITER_U566`)](docs/PROTOCOL.md)** · **[Research Audit (21 Repos)](docs/RESEARCH_REPORT.md)** · **[Roadmap](docs/ROADMAP.md)** · **[FAQ & Setup](docs/HANDLEBAR_AND_MEDIA_FAQ.md)**
+- Built cleanly from scratch for `JUPITER_U566`, inspired by open-source TVS research including [`aiyu-ayaan/RideLink`](https://github.com/aiyu-ayaan/RideLink), [`sameeramperera/Disha`](https://github.com/sameeramperera/Disha), [`athulkrishna2015/TVSRideCompanion`](https://github.com/athulkrishna2015/TVSRideCompanion), [`Heshan01/TVS-Raider-Navigation`](https://github.com/Heshan01/TVS-Raider-Navigation), and [`mohammed-Araf/TVS-Ronin-App`](https://github.com/mohammed-Araf/TVS-Ronin-App).
+- Strictly read/display/control-safe: never flashes OEM cluster firmware and never transmits `0x9A 0xF2` keyless unlock/immobilizer payloads.
