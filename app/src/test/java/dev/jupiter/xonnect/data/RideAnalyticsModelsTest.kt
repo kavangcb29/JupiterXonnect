@@ -331,4 +331,261 @@ class RideAnalyticsModelsTest {
         assertEquals(50.0, record.estimatedCostInr, 0.01)
         assertEquals(50.0 / 21.0, record.costPerKmInr!!, 0.001)
     }
+
+    @Test
+    fun `snapshot merge ignores key-off capacitor battery decay and zero odometer placeholders`() {
+        val initial = LastScooterSnapshot().mergeFrom(
+            JupiterTelemetryState(
+                odometerKm = 8842.6,
+                tripFKm = 18.4,
+                fuelBars = 4,
+                batteryVoltage = 14.1,
+                distanceToEmptyKm = 132,
+                averageFuelEconomyKmpl = 51,
+                engineTempC = 86,
+                intakeAirTempC = 39,
+                issCount = 7,
+                isPowerMode = true,
+            ),
+            nowMs = 100_000L,
+        )
+        // Simulated key-off decay packet: battery collapses to 6.8V and odo resets to 0.0
+        val decayed = initial.mergeFrom(
+            JupiterTelemetryState(
+                odometerKm = 0.0,
+                batteryVoltage = 6.8,
+                speedKph = 0,
+                engineRpm = 0,
+            ),
+            nowMs = 105_000L,
+        )
+
+        assertEquals(8842.6, decayed.odometerKm!!, 0.01)
+        assertEquals(14.1, decayed.batteryVoltage!!, 0.01)
+        assertEquals(4, decayed.fuelBars)
+        assertEquals(132, decayed.distanceToEmptyKm)
+        assertEquals(51, decayed.averageFuelEconomyKmpl)
+        assertEquals(86, decayed.engineTempC)
+        assertEquals(39, decayed.intakeAirTempC)
+        assertEquals(7, decayed.issCount)
+        assertTrue(decayed.isPowerMode)
+    }
+
+    @Test
+    fun `home stats retain latest odometer and scooter metrics from ride and fuel history when disconnected`() {
+        val ride = RideRecord(
+            id = 12,
+            title = "Morning Ride",
+            scooterName = "TVSNT0FHB1790",
+            scooterAddress = "4B:26:F7:2D:A3:5C",
+            startTimeMs = 1_000_000L,
+            endTimeMs = 2_000_000L,
+            durationSec = 1000,
+            startOdoKm = 8810.0,
+            endOdoKm = 8824.5,
+            distanceKm = 14.5,
+            avgSpeedKph = 32.0,
+            maxSpeedKph = 61,
+            avgRpm = 4200,
+            maxRpm = 6100,
+            maxThrottlePct = 62.0,
+            avgThrottlePct = 28.0,
+            maxEngineLoad = 70,
+            avgEngineLoad = 45.0,
+            startEngineTempC = 45,
+            avgEngineTempC = 82.0,
+            maxEngineTempC = 91,
+            maxEngineTempRaw = 131,
+            minIntakeTempC = 31,
+            avgIntakeTempC = 36.0,
+            maxIntakeTempC = 41,
+            maxIntakeTempRaw = 81,
+            minMapRaw = 35,
+            maxMapRaw = 95,
+            baroRaw = 100,
+            maxInjTimeUs = 1900,
+            avgInjTimeUs = 1200,
+            accumInjDelta = 500,
+            maxInjVolume = 280,
+            minBatteryV = 12.6,
+            maxBatteryV = 14.2,
+            avgBatteryV = 13.9,
+            startFuelBars = 5,
+            endFuelBars = 4,
+            startDteKm = 150,
+            endDteKm = 135,
+            avgAfeKmpl = 49.0,
+            avgIfeKmpl = 47.4,
+            bestIfeKmpl = 82,
+            issStopCountDelta = 5,
+            issDurationDelta = 40,
+            ecoFrames = 400,
+            powerFrames = 50,
+            engineConditionSeverity = EngineHealthSeverity.OK,
+            engineConditionHeadline = "Healthy",
+            engineConditionDetails = "Nominal",
+            milOnAny = false,
+            milBlinkCodes = "",
+            isgBlinkCodes = "",
+            fuelSensorFaultAny = false,
+            serviceDueAny = false,
+            fuelPricePerLiter = 110.0,
+            fuelEfficiencyKmplUsed = 47.4,
+            estimatedFuelLiters = 0.305,
+            estimatedCostInr = 33.6,
+            costPerKmInr = 2.32,
+            sampleCount = 450,
+        )
+        val fuel = FuelFillEntry(
+            id = 4,
+            timestampMs = 2_500_000L,
+            odometerKm = 8830.2,
+            liters = 3.2,
+            pricePerLiter = 110.0,
+            totalCost = 352.0,
+            isFullTank = true,
+            fuelBarsAfter = 6,
+        )
+
+        val stats = HomeScooterStats.resolve(
+            live = JupiterTelemetryState(),
+            isLiveConnected = false,
+            cachedSnapshot = LastScooterSnapshot(
+                odometerKm = 8824.5,
+                tripFKm = 12.3,
+                fuelBars = 4,
+                batteryVoltage = 14.0,
+                distanceToEmptyKm = 135,
+                averageFuelEconomyKmpl = 49,
+                updatedAtMs = 2_000_000L,
+            ),
+            rideHistory = listOf(ride),
+            fuelLogs = listOf(fuel),
+            fuelSummary = FuelSummaryStats(latestFullToFullKmpl = 48.2, averageFullToFullKmpl = 46.8),
+        )
+
+        assertTrue(!stats.isLive)
+        assertNull(stats.speedKph)
+        assertNull(stats.engineRpm)
+        // Highest valid Odo comes from latest fuel fill (8830.2 > cached 8824.5)
+        assertEquals(8830.2, stats.odometerKm!!, 0.01)
+        assertEquals("Fuel Log", stats.odometerSourceLabel)
+        assertEquals(12.3, stats.tripFKm!!, 0.01)
+        assertEquals(14.0, stats.batteryVoltage!!, 0.01)
+        assertEquals(47.4, stats.latestRideIfeKmpl!!, 0.01)
+        assertEquals(49, stats.clusterAfeKmpl)
+        assertEquals(91, stats.engineTempC)
+        assertEquals(41, stats.intakeAirTempC)
+        assertEquals(48.2, stats.realMileageKmpl!!, 0.01)
+        assertEquals(1, stats.totalRides)
+        assertEquals(14.5, stats.totalLoggedDistanceKm, 0.01)
+    }
+
+    @Test
+    fun `home stats prefer live cluster odometer and live speed or rpm when connected`() {
+        val stats = HomeScooterStats.resolve(
+            live = JupiterTelemetryState(
+                speedKph = 44,
+                engineRpm = 4850,
+                odometerKm = 8851.7,
+                fuelBars = 5,
+                batteryVoltage = 14.2,
+                distanceToEmptyKm = 165,
+                averageFuelEconomyKmpl = 52,
+                instantFuelEconomyKmpl = 54,
+                isPowerMode = false,
+                lastFrameAtMs = 3_000_000L,
+            ),
+            isLiveConnected = true,
+            cachedSnapshot = LastScooterSnapshot(odometerKm = 8840.0, updatedAtMs = 2_000_000L),
+            rideHistory = emptyList(),
+            fuelLogs = emptyList(),
+            fuelSummary = FuelSummaryStats(),
+        )
+
+        assertTrue(stats.isLive)
+        assertEquals(44, stats.speedKph)
+        assertEquals(4850, stats.engineRpm)
+        assertEquals(8851.7, stats.odometerKm!!, 0.01)
+        assertEquals("Live Cluster", stats.odometerSourceLabel)
+        assertEquals("ECO", stats.rideModeLabel)
+        assertEquals(54.0, stats.latestRideIfeKmpl!!, 0.01)
+    }
+
+    @Test
+    fun `active ride detects ECU iSS stops when hardware issCount stays zero and tracks min engine temp`() {
+        val acc = ActiveRideAccumulator("TVSNT0FHB1790", "AA:BB:CC:DD:EE:FF", startTimeMs = 1_000L)
+
+        // Pre-start key-on (0 RPM before engine has ever started): must NOT count as iSS stop.
+        repeat(4) { idx ->
+            acc.onTelemetry(
+                JupiterTelemetryState(speedKph = 0, engineRpm = 0, batteryVoltage = 12.4),
+                dataId = 0x10,
+                nowMs = 1_000L + idx * 1_000L,
+            )
+        }
+        // Engine running & riding
+        acc.onTelemetry(
+            JupiterTelemetryState(speedKph = 30, engineRpm = 4200, batteryVoltage = 13.9),
+            dataId = 0x10,
+            nowMs = 6_000L,
+        )
+        acc.onTelemetry(
+            JupiterTelemetryState(engineTempRaw = 135, engineTempC = 95, batteryVoltage = 13.9),
+            dataId = 0x18,
+            nowMs = 6_100L,
+        )
+        // iSS stop #1: stationary, 0 RPM, key-on battery 12.6V for 10s, then restart
+        repeat(10) { idx ->
+            acc.onTelemetry(
+                JupiterTelemetryState(speedKph = 0, engineRpm = 0, batteryVoltage = 12.6),
+                dataId = 0x10,
+                nowMs = 10_000L + idx * 1_000L,
+            )
+        }
+        acc.onTelemetry(
+            JupiterTelemetryState(speedKph = 12, engineRpm = 2800, batteryVoltage = 13.8),
+            dataId = 0x10,
+            nowMs = 20_000L,
+        )
+        acc.onTelemetry(
+            JupiterTelemetryState(engineTempRaw = 122, engineTempC = 82, batteryVoltage = 13.8),
+            dataId = 0x18,
+            nowMs = 20_100L,
+        )
+        // Hardware issCount stays 0
+        acc.onTelemetry(
+            JupiterTelemetryState(issCount = 0, issDurationRaw = 0, instantFuelEconomyKmpl = 46),
+            dataId = 0x19,
+            nowMs = 20_200L,
+        )
+        // Trailing key-off stop at 7.0V decay: must NOT count as iSS stop
+        repeat(4) { idx ->
+            acc.onTelemetry(
+                JupiterTelemetryState(speedKph = 0, engineRpm = 0, batteryVoltage = 7.0),
+                dataId = 0x10,
+                nowMs = 25_000L + idx * 1_000L,
+            )
+        }
+
+        val record = acc.buildRecord(fullToFullKmpl = 48.0, fuelPricePerLiter = 111.68)
+        assertEquals(1, record.issStopCountDelta)
+        assertEquals(10, record.issDurationDelta)
+        assertEquals(95, record.startEngineTempC)
+        assertEquals(82, record.minEngineTempC)
+        assertEquals(95, record.maxEngineTempC)
+    }
+
+    @Test
+    fun `active ride counts 0x11 issActive transitions when hardware issCount stays zero`() {
+        val acc = ActiveRideAccumulator("TVSNT0FHB1790", "AA:BB:CC:DD:EE:FF", startTimeMs = 1_000L)
+        acc.onTelemetry(JupiterTelemetryState(speedKph = 20, engineRpm = 3200, batteryVoltage = 13.8), dataId = 0x10, nowMs = 2_000L)
+        acc.onTelemetry(JupiterTelemetryState(issActive = true, batteryVoltage = 12.7), dataId = 0x11, nowMs = 3_000L)
+        acc.onTelemetry(JupiterTelemetryState(issActive = false, batteryVoltage = 13.9), dataId = 0x11, nowMs = 9_000L)
+        acc.onTelemetry(JupiterTelemetryState(issCount = 0, issDurationRaw = 0), dataId = 0x19, nowMs = 9_100L)
+
+        val record = acc.buildRecord(fullToFullKmpl = 48.0, fuelPricePerLiter = 111.68)
+        assertEquals(1, record.issStopCountDelta)
+        assertEquals(6, record.issDurationDelta)
+    }
 }

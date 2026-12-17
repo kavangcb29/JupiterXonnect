@@ -8,15 +8,20 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
-import dev.jupiter.xonnect.bridges.CallAndSmsManager
-import dev.jupiter.xonnect.bridges.IncomingCallInfo
-import dev.jupiter.xonnect.bridges.ParsedNavStep
+import dev.jupiter.xonnect.ble.ScooterButtonMode
+import dev.jupiter.xonnect.calls.CallControlManager
+import dev.jupiter.xonnect.calls.ExtractedCallNotification
+import dev.jupiter.xonnect.calls.IncomingCallInfo
+import dev.jupiter.xonnect.nav.ParsedNavStep
+import dev.jupiter.xonnect.voice.VoiceAssistantTarget
 import dev.jupiter.xonnect.data.FuelFillEntry
 import dev.jupiter.xonnect.data.FuelSummaryStats
 import dev.jupiter.xonnect.data.FuelioSyncManager
 import dev.jupiter.xonnect.data.FuelioSyncReport
+import dev.jupiter.xonnect.data.LastScooterSnapshot
 import dev.jupiter.xonnect.data.RideDatabaseHelper
 import dev.jupiter.xonnect.data.RideRecord
+import dev.jupiter.xonnect.protocol.ClusterMediaCommand
 import dev.jupiter.xonnect.protocol.JupiterTelemetryState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,8 +53,75 @@ data class NowPlayingTrack(
     val album: String,
     val sourcePackage: String,
     val isPlaying: Boolean,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1.0f,
+    val positionUpdatedAtMs: Long = System.currentTimeMillis(),
+    val artBytes: ByteArray? = null,
     val updatedAtMs: Long = System.currentTimeMillis(),
-)
+) {
+    fun formattedAppLabel(context: Context? = null): String = resolveAppName(sourcePackage, context)
+
+    companion object {
+        fun resolveAppName(pkg: String, context: Context? = null): String {
+            when (pkg) {
+                "com.apple.android.music" -> return "Apple Music"
+                "com.spotify.music" -> return "Spotify"
+                "com.google.android.apps.youtube.music" -> return "YouTube Music"
+                "com.google.android.youtube" -> return "YouTube"
+                "com.amazon.mp3" -> return "Amazon Music"
+                "com.jio.media.jiobeats" -> return "JioSaavn"
+                "com.gaana" -> return "Gaana"
+                "com.bsbportal.music" -> return "Wynk Music"
+                "com.soundcloud.android" -> return "SoundCloud"
+                "com.aspiro.tidal" -> return "TIDAL"
+                "deezer.android.app" -> return "Deezer"
+                "dev.jupiter.xonnect.test" -> return "Offline Preview"
+            }
+            if (context != null) {
+                runCatching {
+                    val pm = context.packageManager
+                    val ai = pm.getApplicationInfo(pkg, 0)
+                    pm.getApplicationLabel(ai).toString().takeIf { it.isNotBlank() }
+                }.getOrNull()?.let { return it }
+            }
+            return pkg.substringAfterLast('.').replaceFirstChar {
+                if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString()
+            }.ifBlank { "Media Player" }
+        }
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is NowPlayingTrack) return false
+        return title == other.title &&
+            artist == other.artist &&
+            album == other.album &&
+            sourcePackage == other.sourcePackage &&
+            isPlaying == other.isPlaying &&
+            positionMs == other.positionMs &&
+            durationMs == other.durationMs &&
+            playbackSpeed == other.playbackSpeed &&
+            positionUpdatedAtMs == other.positionUpdatedAtMs &&
+            artBytes.contentEquals(other.artBytes) &&
+            updatedAtMs == other.updatedAtMs
+    }
+
+    override fun hashCode(): Int {
+        var result = title.hashCode()
+        result = 31 * result + artist.hashCode()
+        result = 31 * result + album.hashCode()
+        result = 31 * result + sourcePackage.hashCode()
+        result = 31 * result + isPlaying.hashCode()
+        result = 31 * result + positionMs.hashCode()
+        result = 31 * result + durationMs.hashCode()
+        result = 31 * result + playbackSpeed.hashCode()
+        result = 31 * result + positionUpdatedAtMs.hashCode()
+        result = 31 * result + (artBytes?.contentHashCode() ?: 0)
+        result = 31 * result + updatedAtMs.hashCode()
+        return result
+    }
+}
 
 data class FrameLogEntry(
     val timestampMs: Long,
@@ -68,18 +140,30 @@ data class BridgeSettings(
     val mirrorNavigation: Boolean = true,
     val mirrorMusicTextRows: Boolean = true,
     val sendExperimentalNativeMedia: Boolean = false,
+    val appendAppSourceToClusterMusic: Boolean = false,
+    val sendTrackTimeIn0x60: Boolean = false,
     val voiceAssistToGoogleAssistant: Boolean = true,
+    val voiceAssistantTarget: VoiceAssistantTarget = VoiceAssistantTarget.AUTO,
+    val scooterButtonMode: ScooterButtonMode = ScooterButtonMode.MUSIC_PRIMARY,
     val handlebarCallControlEnabled: Boolean = true,
     val quickAutoSmsEnabled: Boolean = true,
     val autoSmsOnMissedCall: Boolean = false,
-    val quickAutoSmsMessage: String = CallAndSmsManager.DEFAULT_AUTO_SMS,
+    val quickAutoSmsMessage: String = CallControlManager.DEFAULT_AUTO_SMS,
     val fuelPricePerLiter: Double = RideRecord.DEFAULT_FUEL_PRICE_INR,
     val riderName: String = "",
     val brightnessLevel: Int = 4,
+    val overspeedLimitKph: Int = 120,
     val findMyScooter: Boolean = false,
     val fuelioFolderUri: String = "",
     val fuelioCsvUri: String = "",
     val lastFuelioSyncSummary: String = "",
+    val lastServiceOdoKm: Double? = null,
+    val serviceIntervalKm: Int = 3000,
+    val insuranceExpiry: String = "",
+    val pucExpiry: String = "",
+    val followMeHeadlampSec: Int = 20,
+    val issWaitMs: Int = 5000,
+    val tslAutoCancelEnabled: Boolean = true,
 )
 
 data class AppUiState(
@@ -101,10 +185,12 @@ data class AppUiState(
     val callControlPermissionGranted: Boolean = false,
     val sendSmsPermissionGranted: Boolean = false,
     val authChallengeHex: String? = null,
+    val lastCalibrationReply: String? = null,
     val lastGestureLabel: String? = null,
     val lastCaptureScreenshotAtMs: Long? = null,
     val lastSnapshotPath: String? = null,
     val activeRideSummary: RideRecord? = null,
+    val lastTelemetrySnapshot: LastScooterSnapshot? = null,
     val rideHistory: List<RideRecord> = emptyList(),
     val fuelLogs: List<FuelFillEntry> = emptyList(),
     val fuelSummary: FuelSummaryStats = FuelSummaryStats(),
@@ -114,19 +200,17 @@ data class AppUiState(
 )
 
 interface DialerNotificationObserver {
-    fun onPosted(
-        title: String?,
-        text: String?,
-        subText: String?,
-        isExplicitCategoryCall: Boolean,
-        hasCallActions: Boolean,
-        actions: dev.jupiter.xonnect.bridges.CallNotificationActions? = null,
-    )
+    fun onPosted(extracted: ExtractedCallNotification)
     fun onRemoved()
+}
+
+interface MediaControlObserver {
+    fun dispatchCommand(command: ClusterMediaCommand): Boolean
 }
 
 object RideStateStore {
     private const val MAX_LOGS = 250
+    private const val SNAPSHOT_SAVE_INTERVAL_MS = 15_000L
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -136,6 +220,24 @@ object RideStateStore {
 
     @Volatile
     private var dialerObserver: DialerNotificationObserver? = null
+
+    @Volatile
+    private var mediaControlObserver: MediaControlObserver? = null
+
+    @Volatile
+    private var lastSnapshotPersistAtMs: Long = 0L
+
+    @Volatile
+    private var lastPersistedSnapshot: LastScooterSnapshot? = null
+
+    @Volatile
+    private var manualDisconnectSuppress: Boolean = false
+
+    fun setManualDisconnectSuppress(suppress: Boolean) {
+        manualDisconnectSuppress = suppress
+    }
+
+    fun isManualDisconnectSuppressed(): Boolean = manualDisconnectSuppress
 
     fun ensureDatabase(context: Context): RideDatabaseHelper {
         val existing = dbHelper
@@ -150,7 +252,14 @@ object RideStateStore {
 
     fun loadPrefs(context: Context) {
         val loaded = PrefsStore.load(context)
-        _state.update { it.copy(settings = loaded) }
+        val snapshot = PrefsStore.loadTelemetrySnapshot(context)
+        lastPersistedSnapshot = snapshot
+        _state.update {
+            it.copy(
+                settings = loaded,
+                lastTelemetrySnapshot = snapshot ?: it.lastTelemetrySnapshot,
+            )
+        }
         ensureDatabase(context)
     }
 
@@ -170,15 +279,8 @@ object RideStateStore {
         dialerObserver = observer
     }
 
-    fun dispatchDialerNotificationPosted(
-        title: String?,
-        text: String?,
-        subText: String?,
-        isExplicitCategoryCall: Boolean = true,
-        hasCallActions: Boolean = false,
-        actions: dev.jupiter.xonnect.bridges.CallNotificationActions? = null,
-    ) {
-        dialerObserver?.onPosted(title, text, subText, isExplicitCategoryCall, hasCallActions, actions)
+    fun dispatchDialerNotificationPosted(extracted: ExtractedCallNotification) {
+        dialerObserver?.onPosted(extracted)
     }
 
     fun dispatchDialerNotificationRemoved() {
@@ -320,8 +422,39 @@ object RideStateStore {
         _state.update { it.copy(scannedScooters = emptyList()) }
     }
 
-    fun updateTelemetry(telemetry: JupiterTelemetryState) {
-        _state.update { it.copy(telemetry = telemetry) }
+    fun updateTelemetry(telemetry: JupiterTelemetryState, context: Context? = null) {
+        val now = System.currentTimeMillis()
+        var snapshotToPersist: LastScooterSnapshot? = null
+        _state.update { cur ->
+            val merged = (cur.lastTelemetrySnapshot ?: LastScooterSnapshot()).mergeFrom(telemetry, now)
+            if (context != null && merged.hasAnyMetric()) {
+                val prev = lastPersistedSnapshot
+                val odoChanged = merged.odometerKm != null &&
+                    (prev?.odometerKm == null || kotlin.math.abs(merged.odometerKm - prev.odometerKm) >= 0.2)
+                val fuelChanged = merged.fuelBars != null && merged.fuelBars != prev?.fuelBars
+                val stale = now - lastSnapshotPersistAtMs >= SNAPSHOT_SAVE_INTERVAL_MS
+                if (prev == null || odoChanged || fuelChanged || stale) {
+                    snapshotToPersist = merged
+                    lastPersistedSnapshot = merged
+                    lastSnapshotPersistAtMs = now
+                }
+            }
+            cur.copy(
+                telemetry = telemetry,
+                lastTelemetrySnapshot = if (merged.hasAnyMetric()) merged else cur.lastTelemetrySnapshot,
+            )
+        }
+        if (context != null && snapshotToPersist != null) {
+            PrefsStore.saveTelemetrySnapshot(context, snapshotToPersist!!)
+        }
+    }
+
+    fun flushTelemetrySnapshot(context: Context) {
+        val snap = _state.value.lastTelemetrySnapshot ?: return
+        if (!snap.hasAnyMetric()) return
+        lastPersistedSnapshot = snap
+        lastSnapshotPersistAtMs = System.currentTimeMillis()
+        PrefsStore.saveTelemetrySnapshot(context, snap)
     }
 
     fun setActiveNav(nav: ParsedNavStep?) {
@@ -331,6 +464,15 @@ object RideStateStore {
     fun setNowPlaying(track: NowPlayingTrack?) {
         _state.update { it.copy(nowPlaying = track) }
     }
+
+    fun setMediaControlObserver(observer: MediaControlObserver?) {
+        mediaControlObserver = observer
+    }
+
+    fun getMediaControlObserver(): MediaControlObserver? = mediaControlObserver
+
+    fun dispatchMediaControl(command: ClusterMediaCommand): Boolean =
+        mediaControlObserver?.dispatchCommand(command) == true
 
     fun setNotificationAccessEnabled(enabled: Boolean) {
         _state.update { it.copy(notificationAccessEnabled = enabled) }
@@ -350,6 +492,10 @@ object RideStateStore {
             PackageManager.PERMISSION_GRANTED
         val hasAnswer = ContextCompat.checkSelfPermission(context, Manifest.permission.ANSWER_PHONE_CALLS) ==
             PackageManager.PERMISSION_GRANTED
+        val hasCallLog = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) ==
+            PackageManager.PERMISSION_GRANTED
+        val hasContacts = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+            PackageManager.PERMISSION_GRANTED
         val hasSms = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) ==
             PackageManager.PERMISSION_GRANTED
         _state.update {
@@ -358,7 +504,7 @@ object RideStateStore {
                 overlayPermissionGranted = overlay,
                 fullScreenIntentGranted = fullScreen,
                 batteryUnrestricted = unrestricted,
-                callControlPermissionGranted = hasPhone && hasAnswer,
+                callControlPermissionGranted = hasPhone && hasAnswer && hasCallLog && hasContacts,
                 sendSmsPermissionGranted = hasSms,
             )
         }
@@ -366,6 +512,10 @@ object RideStateStore {
 
     fun setAuthChallengeHex(hex: String?) {
         _state.update { it.copy(authChallengeHex = hex) }
+    }
+
+    fun setCalibrationReply(summary: String?) {
+        _state.update { it.copy(lastCalibrationReply = summary) }
     }
 
     fun setLastGesture(label: String) {
@@ -408,21 +558,37 @@ object PrefsStore {
             mirrorNavigation = p.getBoolean("mirror_nav", true),
             mirrorMusicTextRows = p.getBoolean("mirror_music_text", true),
             sendExperimentalNativeMedia = p.getBoolean("exp_native_media", false),
+            appendAppSourceToClusterMusic = p.getBoolean("music_append_app_src", false),
+            sendTrackTimeIn0x60 = p.getBoolean("music_track_time_0x60", false),
             voiceAssistToGoogleAssistant = p.getBoolean("voice_google_assistant", true),
+            voiceAssistantTarget = VoiceAssistantTarget.fromId(p.getString("voice_target_id", null)),
+            scooterButtonMode = ScooterButtonMode.fromId(
+                p.getString("scooter_button_mode", ScooterButtonMode.MUSIC_PRIMARY.id),
+            ),
             handlebarCallControlEnabled = p.getBoolean("handlebar_call_control", true),
             quickAutoSmsEnabled = p.getBoolean("quick_auto_sms", true),
             autoSmsOnMissedCall = p.getBoolean("auto_sms_missed", false),
-            quickAutoSmsMessage = p.getString("quick_auto_sms_msg", CallAndSmsManager.DEFAULT_AUTO_SMS)
-                ?: CallAndSmsManager.DEFAULT_AUTO_SMS,
+            quickAutoSmsMessage = p.getString("quick_auto_sms_msg", CallControlManager.DEFAULT_AUTO_SMS)
+                ?: CallControlManager.DEFAULT_AUTO_SMS,
             fuelPricePerLiter = Double.fromBits(
                 p.getLong("fuel_price_bits", java.lang.Double.doubleToRawLongBits(RideRecord.DEFAULT_FUEL_PRICE_INR))
             ),
             riderName = p.getString("rider_name", "") ?: "",
             brightnessLevel = p.getInt("brightness", 4).coerceIn(1, 5),
+            overspeedLimitKph = p.getInt("overspeed_limit_kph", 120).coerceIn(40, 120),
             findMyScooter = false,
             fuelioFolderUri = p.getString("fuelio_folder_uri", "") ?: "",
             fuelioCsvUri = p.getString("fuelio_csv_uri", "") ?: "",
             lastFuelioSyncSummary = p.getString("fuelio_sync_summary", "") ?: "",
+            lastServiceOdoKm = if (p.contains("last_service_odo_bits")) {
+                Double.fromBits(p.getLong("last_service_odo_bits", 0L))
+            } else null,
+            serviceIntervalKm = p.getInt("service_interval_km", 3000).coerceIn(500, 10_000),
+            insuranceExpiry = p.getString("insurance_expiry", "") ?: "",
+            pucExpiry = p.getString("puc_expiry", "") ?: "",
+            followMeHeadlampSec = p.getInt("follow_me_sec", 20).coerceIn(10, 30),
+            issWaitMs = p.getInt("iss_wait_ms", 5000).coerceIn(1000, 30_000),
+            tslAutoCancelEnabled = p.getBoolean("tsl_auto_cancel", true),
         )
     }
 
@@ -434,7 +600,11 @@ object PrefsStore {
             .putBoolean("mirror_nav", s.mirrorNavigation)
             .putBoolean("mirror_music_text", s.mirrorMusicTextRows)
             .putBoolean("exp_native_media", s.sendExperimentalNativeMedia)
+            .putBoolean("music_append_app_src", s.appendAppSourceToClusterMusic)
+            .putBoolean("music_track_time_0x60", s.sendTrackTimeIn0x60)
             .putBoolean("voice_google_assistant", s.voiceAssistToGoogleAssistant)
+            .putString("voice_target_id", s.voiceAssistantTarget.id)
+            .putString("scooter_button_mode", s.scooterButtonMode.id)
             .putBoolean("handlebar_call_control", s.handlebarCallControlEnabled)
             .putBoolean("quick_auto_sms", s.quickAutoSmsEnabled)
             .putBoolean("auto_sms_missed", s.autoSmsOnMissedCall)
@@ -442,9 +612,77 @@ object PrefsStore {
             .putLong("fuel_price_bits", java.lang.Double.doubleToRawLongBits(s.fuelPricePerLiter))
             .putString("rider_name", s.riderName)
             .putInt("brightness", s.brightnessLevel)
+            .putInt("overspeed_limit_kph", s.overspeedLimitKph)
             .putString("fuelio_folder_uri", s.fuelioFolderUri)
             .putString("fuelio_csv_uri", s.fuelioCsvUri)
             .putString("fuelio_sync_summary", s.lastFuelioSyncSummary)
+            .apply {
+                if (s.lastServiceOdoKm != null) {
+                    putLong("last_service_odo_bits", java.lang.Double.doubleToRawLongBits(s.lastServiceOdoKm))
+                } else {
+                    remove("last_service_odo_bits")
+                }
+            }
+            .putInt("service_interval_km", s.serviceIntervalKm)
+            .putString("insurance_expiry", s.insuranceExpiry)
+            .putString("puc_expiry", s.pucExpiry)
+            .putInt("follow_me_sec", s.followMeHeadlampSec)
+            .putInt("iss_wait_ms", s.issWaitMs)
+            .putBoolean("tsl_auto_cancel", s.tslAutoCancelEnabled)
             .apply()
+    }
+
+    fun loadTelemetrySnapshot(context: Context): LastScooterSnapshot? {
+        val p = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val updatedAtMs = p.getLong("snap_updated_at_ms", 0L)
+        if (updatedAtMs <= 0L) return null
+        fun getNullableDouble(key: String): Double? =
+            if (p.contains(key)) Double.fromBits(p.getLong(key, 0L)) else null
+        fun getNullableInt(key: String): Int? =
+            if (p.contains(key)) p.getInt(key, 0) else null
+        val snap = LastScooterSnapshot(
+            odometerKm = getNullableDouble("snap_odo_bits"),
+            tripFKm = getNullableDouble("snap_trip_f_bits"),
+            fuelBars = getNullableInt("snap_fuel_bars"),
+            fuelReserve = p.getBoolean("snap_fuel_reserve", false),
+            batteryVoltage = getNullableDouble("snap_battery_bits"),
+            distanceToEmptyKm = getNullableInt("snap_dte_km"),
+            averageFuelEconomyKmpl = getNullableInt("snap_afe_kmpl"),
+            engineTempC = getNullableInt("snap_eng_temp_c"),
+            intakeAirTempC = getNullableInt("snap_intake_temp_c"),
+            issCount = getNullableInt("snap_iss_count"),
+            isPowerMode = p.getBoolean("snap_power_mode", false),
+            serviceReminderDue = p.getBoolean("snap_service_due", false),
+            milCheckEngineOn = p.getBoolean("snap_mil_on", false),
+            fuelSensorFailure = p.getBoolean("snap_fuel_fault", false),
+            updatedAtMs = updatedAtMs,
+        )
+        return snap.takeIf { it.hasAnyMetric() }
+    }
+
+    fun saveTelemetrySnapshot(context: Context, s: LastScooterSnapshot) {
+        val editor = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+        fun putNullableDouble(key: String, value: Double?) {
+            if (value != null) editor.putLong(key, java.lang.Double.doubleToRawLongBits(value)) else editor.remove(key)
+        }
+        fun putNullableInt(key: String, value: Int?) {
+            if (value != null) editor.putInt(key, value) else editor.remove(key)
+        }
+        putNullableDouble("snap_odo_bits", s.odometerKm)
+        putNullableDouble("snap_trip_f_bits", s.tripFKm)
+        putNullableInt("snap_fuel_bars", s.fuelBars)
+        editor.putBoolean("snap_fuel_reserve", s.fuelReserve)
+        putNullableDouble("snap_battery_bits", s.batteryVoltage)
+        putNullableInt("snap_dte_km", s.distanceToEmptyKm)
+        putNullableInt("snap_afe_kmpl", s.averageFuelEconomyKmpl)
+        putNullableInt("snap_eng_temp_c", s.engineTempC)
+        putNullableInt("snap_intake_temp_c", s.intakeAirTempC)
+        putNullableInt("snap_iss_count", s.issCount)
+        editor.putBoolean("snap_power_mode", s.isPowerMode)
+        editor.putBoolean("snap_service_due", s.serviceReminderDue)
+        editor.putBoolean("snap_mil_on", s.milCheckEngineOn)
+        editor.putBoolean("snap_fuel_fault", s.fuelSensorFailure)
+        editor.putLong("snap_updated_at_ms", s.updatedAtMs)
+        editor.apply()
     }
 }

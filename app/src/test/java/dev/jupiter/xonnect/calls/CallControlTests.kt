@@ -1,4 +1,4 @@
-package dev.jupiter.xonnect.bridges
+package dev.jupiter.xonnect.calls
 
 import dev.jupiter.xonnect.protocol.JupiterFrameBuilder
 import dev.jupiter.xonnect.protocol.OutboundPacketId
@@ -8,16 +8,38 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class CallAndSmsManagerTest {
+class CallControlTests {
 
     @Test
-    fun `caller text sanitizer strips bidi markers and +91 prefix`() {
+    fun `caller text sanitizer strips bidi markers, +91 prefix, and detects generic placeholders`() {
         val raw = "\u202A+91 98765-43210\u202C"
         assertEquals("+919876543210", CallerTextSanitizer.extractPhoneNumber(raw))
         assertEquals("+919876543210", CallerTextSanitizer.normalizeDialNumber(" +91 98765-43210 "))
         assertEquals("09876543210", CallerTextSanitizer.normalizeDialNumber("098765 43210"))
         assertEquals("98765-43210", CallerTextSanitizer.formatForCluster(raw))
         assertNull(CallerTextSanitizer.extractPhoneNumber("No digits here"))
+
+        assertTrue(CallerTextSanitizer.isGenericCallPlaceholder("Incoming call"))
+        assertTrue(CallerTextSanitizer.isGenericCallPlaceholder("Incoming voice call"))
+        assertTrue(CallerTextSanitizer.isGenericCallPlaceholder("Wi-Fi calling"))
+        assertFalse(CallerTextSanitizer.isGenericCallPlaceholder("Rohan Sharma"))
+    }
+
+    @Test
+    fun `clusterDisplayLabel never lets generic title override resolved phone number`() {
+        val infoWithNumber = IncomingCallInfo(
+            phase = CallPhase.RINGING,
+            phoneNumber = "+919876543210",
+            contactName = "Incoming Call",
+        )
+        assertEquals("9876543210", infoWithNumber.clusterDisplayLabel())
+
+        val infoWithContact = IncomingCallInfo(
+            phase = CallPhase.RINGING,
+            phoneNumber = "+919876543210",
+            contactName = "Mom",
+        )
+        assertEquals("Mom", infoWithContact.clusterDisplayLabel())
     }
 
     @Test
@@ -38,48 +60,22 @@ class CallAndSmsManagerTest {
     }
 
     @Test
-    fun `Truecaller SMS, spam, and Caller ID Active notifications are never treated as incoming calls`() {
+    fun `call notification extractor distinguishes calls from SMS, missed, and outgoing notifications`() {
         assertFalse(
-            CallAndSmsManager.isIncomingCallNotification(
+            CallNotificationExtractor.isIncomingOrActiveCallNotification(
                 packageName = "com.truecaller",
                 category = "msg",
-                channelId = "non_spam_sms_v2-528324925",
+                channelId = "non_spam_sms_v2",
                 isOngoing = false,
                 hasFullScreenIntent = false,
                 hasCallActions = false,
                 title = "HDFC Bank",
                 text = "Your OTP is 482910",
                 subText = "SMS",
-            )
+            ),
         )
         assertFalse(
-            CallAndSmsManager.isIncomingCallNotification(
-                packageName = "com.truecaller",
-                category = null,
-                channelId = "smart_sms1587217272",
-                isOngoing = false,
-                hasFullScreenIntent = false,
-                hasCallActions = false,
-                title = "+91 9876543210",
-                text = "Reached office safely",
-                subText = null,
-            )
-        )
-        assertFalse(
-            CallAndSmsManager.isIncomingCallNotification(
-                packageName = "com.truecaller",
-                category = null,
-                channelId = "caller_id",
-                isOngoing = true,
-                hasFullScreenIntent = false,
-                hasCallActions = false,
-                title = "Caller ID Active",
-                text = "Tap to disable",
-                subText = null,
-            )
-        )
-        assertFalse(
-            CallAndSmsManager.isIncomingCallNotification(
+            CallNotificationExtractor.isIncomingOrActiveCallNotification(
                 packageName = "com.samsung.android.dialer",
                 category = null,
                 channelId = "missed_calls",
@@ -89,59 +85,39 @@ class CallAndSmsManagerTest {
                 title = "Missed call",
                 text = "+91 98765 43210",
                 subText = null,
-            )
+            ),
         )
         assertTrue(
-            CallAndSmsManager.isIncomingCallNotification(
-                packageName = "com.truecaller",
-                category = "call",
-                channelId = "incoming_calls",
-                isOngoing = true,
-                hasFullScreenIntent = true,
-                hasCallActions = true,
-                title = "Rohan Sharma",
-                text = "Incoming call",
-                subText = null,
-            )
-        )
-        assertTrue(
-            CallAndSmsManager.isIncomingCallNotification(
+            CallNotificationExtractor.isIncomingOrActiveCallNotification(
                 packageName = "com.samsung.android.incallui",
                 category = "call",
                 channelId = "call_ongoing",
+                callType = 1,
                 isOngoing = true,
                 hasFullScreenIntent = true,
                 hasCallActions = true,
                 title = "+91 98765 43210",
                 text = "Incoming call",
                 subText = null,
-            )
+            ),
         )
         assertTrue(
-            CallAndSmsManager.isIncomingCallNotification(
-                packageName = "com.whatsapp",
-                category = "call",
-                channelId = "voip_notification_3",
-                isOngoing = true,
-                hasFullScreenIntent = true,
-                hasCallActions = true,
-                title = "Asha",
-                text = "Incoming voice call",
-                subText = null,
-            )
+            CallNotificationExtractor.isRingingNotification(
+                callType = 1,
+                hasFullScreenIntent = false,
+                hasFullScreenDenied = true,
+                actions = CallNotificationActions(),
+                combinedText = "whatsapp voice call",
+            ),
         )
         assertFalse(
-            CallAndSmsManager.isIncomingCallNotification(
-                packageName = "com.whatsapp",
-                category = "msg",
-                channelId = "voip_missed",
-                isOngoing = false,
+            CallNotificationExtractor.isRingingNotification(
+                callType = 2,
                 hasFullScreenIntent = false,
-                hasCallActions = false,
-                title = "Asha",
-                text = "Missed voice call",
-                subText = null,
-            )
+                hasFullScreenDenied = false,
+                actions = CallNotificationActions(),
+                combinedText = "ongoing call",
+            ),
         )
     }
 }

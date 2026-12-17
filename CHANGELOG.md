@@ -2,6 +2,17 @@
 
 All notable versions of **JupiterXonnect** starting from the initial phone-verified release.
 
+## [0.4.1] - 2026-12-17 *(Nav, Calling, Voice Assistant & Songs Primary Architecture Overhaul)*
+### Changed
+- **Cleanly Separated 4-Section Architecture & UI (`nav.*`, `calls.*`, `voice.*`, `MediaSessionTracker`):**
+  - **1. Navigation (`dev.jupiter.xonnect.nav`):** Ground-up `NavNotificationParser`, `NavIconClassifier` + `MapsTurnIconReader` (Google Maps 26.x bitmap arrows), `NavRouteTracker` (`ProgressStyle` countdown & `Rerouting`), and `NavClusterSender` (`1.5 s` watchdog-safe cadence serialized with `clusterFrameLock`).
+  - **2. Calling (`dev.jupiter.xonnect.calls`):** Fused `ACTION_PHONE_STATE_CHANGED`, `TelephonyCallback`, `CallNotificationExtractor` (`EXTRA_CALL_PERSON` + `largeIcon`), and `ContactsContract` lookup so contact name + circular profile photo stay intact mid-ring, with isolated `0x10[12]` call buttons and `0x5B 0x43` cluster banners (`CallClusterSender`).
+  - **3. Voice Assistant & Songs Primary (`dev.jupiter.xonnect.voice`, `ClusterSwitchGestureTracker`):** Switched default handlebar button mode to `Songs Primary` (`1x = Play/Pause`, `2x = Next`, `3x = Previous`, `Hold = Gemini`), anchored multi-tap quiet gap (`1.2 s`) on button release, required `>= 2` sustained `4` frames across `2.4 s` for Gemini hold, and prioritized `ACTION_VOICE_COMMAND` / `ACTION_ASSIST` + lockscreen trampoline + `KEYCODE_VOICE_ASSIST`.
+  - **4. Now Playing & Audio (`MediaSessionTracker`, `JupiterFrameBuilder`, `MainActivity`):** Added album cover thumbnails, resolved app source names (`Apple Music`, `Spotify`, `YouTube Music`, etc.), album/track source labels, live 1s animated `mm:ss / mm:ss` progress bar, position-aware smart `Previous` double-skip (>3.5 s in track), Nav/Call cluster suppression (`HELD`), optional cluster App Source / `0x60` U577 `mm:ss` toggles, and `README` + `docs/HANDLEBAR_AND_MEDIA_FAQ.md`.
+
+## [0.4.0] - 2026-12-01 *(UI/UX Overhaul, Charts, Calibration & Ride History Polish)*
+- Updated Ride History with Engine Min/Avg/Max & Intake Min/Avg/Max temperatures, `issCount` ECU idle-stop detection (`DB_VERSION = 4`), 9 interactive ride charts (`RideTelemetryCharts`, `RideChartAnalyzer`), auto-connect on app launch, Search/Filter chips, Service countdown card, and manual Calibration (`0x5B 0x73`).
+
 ## [0.3.7] - 2026-11-30 *(CSV Trip-IFE Backfill)*
 ### Added
 - **Automatic CSV Trip-IFE Recalculation (`RideDatabaseHelper`, `FuelioSyncManager`):**

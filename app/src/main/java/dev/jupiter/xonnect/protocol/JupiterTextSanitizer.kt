@@ -1,6 +1,7 @@
 package dev.jupiter.xonnect.protocol
 
 import java.io.ByteArrayOutputStream
+import java.text.Normalizer
 
 /**
  * Sanitizes and compacts UTF-8 strings for the Jupiter 125 TFT/RLCD cluster.
@@ -15,7 +16,12 @@ object JupiterTextSanitizer {
         "[\\p{So}\\p{Cn}\\x{1F300}-\\x{1F6FF}\\x{1F900}-\\x{1F9FF}\\x{1FA70}-\\x{1FAFF}\\x{2600}-\\x{26FF}\\x{200D}]"
     )
 
-    private val SEPARATOR_TO_SPACE = setOf('-', '_', '/', '|', '•', '·', ',', ';', ':', '&', '+', '(', ')', '[', ']')
+    private val COMBINING_MARKS_REGEX = Regex("\\p{M}+")
+    private val ZERO_WIDTH_AND_BIDI_REGEX = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069]")
+    private val UNICODE_SPACE_REGEX = Regex("[\\u00A0\\u2007\\u2009\\u202F]")
+
+    private val SEPARATOR_TO_SPACE = setOf('-', '_', '/', '|', '•', '·', ',', ';', ':', '&', '+', '(', ')', '[', ']') + setOf('\u2014', '\u2013', '~', '=', '!', '?', '*')
+    private val DROPPED_PUNCTUATION = setOf('\'', '\u2019', '\u2018', '"', '\u201C', '\u201D', '\u00B4', '.', '`')
 
     private val SHORT_REPLACEMENTS = listOf(
         Regex("\\bRoundabout\\b", RegexOption.IGNORE_CASE) to "Rdbt",
@@ -43,13 +49,19 @@ object JupiterTextSanitizer {
 
     fun sanitize(input: String, maxBytes: Int = 17, replaceSeparatorsWithSpace: Boolean = true): String {
         if (input.isBlank()) return ""
-        val withEmoji = EMOJI_OR_SYMBOL_REGEX.replace(input, "@")
+        val noBidi = ZERO_WIDTH_AND_BIDI_REGEX.replace(input, "")
+        val asciiSpaces = UNICODE_SPACE_REGEX.replace(noBidi, " ")
+        val deAccented = COMBINING_MARKS_REGEX.replace(
+            Normalizer.normalize(asciiSpaces, Normalizer.Form.NFD),
+            "",
+        )
+        val withEmoji = EMOJI_OR_SYMBOL_REGEX.replace(deAccented, "@")
         val sb = StringBuilder(withEmoji.length)
         for (ch in withEmoji) {
             when {
                 ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == ' ' || ch == '@' -> sb.append(ch)
                 replaceSeparatorsWithSpace && ch in SEPARATOR_TO_SPACE -> sb.append(' ')
-                ch == '\'' || ch == '"' || ch == '.' -> Unit // drop apostrophes/periods cleanly
+                ch in DROPPED_PUNCTUATION -> Unit
                 else -> sb.append('X')
             }
         }

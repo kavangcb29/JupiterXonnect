@@ -76,16 +76,53 @@ object FuelioSyncManager {
             val ext = doc.name.substringAfterLast('.', "").lowercase()
             ext in IMAGE_EXTENSIONS || doc.mimeType.startsWith("image/")
         }
+        val report = importUrisInternal(
+            context = context,
+            csvUris = csvDocs.map { it.uri },
+            imageItems = imageDocs.map { it.name to it.uri },
+        )
+        RideStateStore.log("SYS", "Fuelio folder sync: ${report.summaryLine()}")
+        return report
+    }
 
+    /**
+     * Imports a user-selected batch of Fuelio CSVs and/or receipt photos (`OpenMultipleDocuments`),
+     * bypassing Android Google Drive's broken `OpenDocumentTree` folder traversal.
+     */
+    fun importFromMultipleUris(context: Context, uris: List<Uri>): FuelioSyncReport {
+        val csvUris = mutableListOf<Uri>()
+        val imageItems = mutableListOf<Pair<String, Uri>>()
+        for (uri in uris) {
+            val name = queryDisplayName(context, uri)
+                ?: uri.lastPathSegment?.substringAfterLast('/')
+                ?: "file_${System.currentTimeMillis()}"
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val ext = name.substringAfterLast('.', "").lowercase()
+            when {
+                name.endsWith(".csv", ignoreCase = true) || mime.contains("csv", ignoreCase = true) -> csvUris += uri
+                ext in IMAGE_EXTENSIONS || mime.startsWith("image/") -> imageItems += (name to uri)
+            }
+        }
+        val report = importUrisInternal(context, csvUris, imageItems)
+        RideStateStore.log("SYS", "Fuelio multi-file sync: ${report.summaryLine()}")
+        return report
+    }
+
+    private fun importUrisInternal(
+        context: Context,
+        csvUris: List<Uri>,
+        imageItems: List<Pair<String, Uri>>,
+    ): FuelioSyncReport {
         val copiedPhotosByName = linkedMapOf<String, String>()
         var photosCopied = 0
         val outDir = photoStorageDir(context)
-        for (img in imageDocs) {
-            val safeName = img.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        for ((name, uri) in imageItems) {
+            val safeName = name.ifBlank { "photo_${System.currentTimeMillis()}.jpg" }
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
             val dest = File(outDir, safeName)
             val ok = runCatching {
                 if (!dest.exists() || dest.length() == 0L) {
-                    context.contentResolver.openInputStream(img.uri)?.use { input ->
+                    context.contentResolver.openInputStream(uri)?.use { input ->
                         dest.outputStream().use { output -> input.copyTo(output) }
                     }
                     photosCopied++
@@ -93,16 +130,16 @@ object FuelioSyncManager {
                 true
             }.getOrDefault(false)
             if (ok && dest.exists()) {
-                copiedPhotosByName[img.name.lowercase()] = dest.absolutePath
+                copiedPhotosByName[name.lowercase()] = dest.absolutePath
                 copiedPhotosByName[safeName.lowercase()] = dest.absolutePath
             }
         }
 
         val defaultPrice = RideStateStore.state.value.settings.fuelPricePerLiter
         val allEntries = mutableListOf<FuelFillEntry>()
-        for (csvDoc in csvDocs) {
+        for (csvUri in csvUris) {
             val content = runCatching {
-                context.contentResolver.openInputStream(csvDoc.uri)?.bufferedReader()?.use { it.readText() }
+                context.contentResolver.openInputStream(csvUri)?.bufferedReader()?.use { it.readText() }
             }.getOrNull() ?: continue
             allEntries += parseFuelioCsv(content, defaultPrice)
         }
@@ -115,7 +152,6 @@ object FuelioSyncManager {
             val compactKey = compactDayFmt.format(Date(entry.timestampMs))
             val matched = mutableListOf<String>()
 
-            // Match explicit filenames if CSV referenced one, plus date/ID-based Fuelio receipt filenames.
             entry.photoPaths.forEach { hint ->
                 copiedPhotosByName[File(hint).name.lowercase()]?.let { matched += it }
             }
@@ -133,16 +169,14 @@ object FuelioSyncManager {
 
         val db = RideStateStore.ensureDatabase(context)
         val (ins, upd, _) = db.mergeFuelEntries(enrichedEntries)
-        val report = FuelioSyncReport(
-            csvFilesParsed = csvDocs.size,
+        return FuelioSyncReport(
+            csvFilesParsed = csvUris.size,
             rowsFound = enrichedEntries.size,
             inserted = ins,
             updated = upd,
             photosCopied = photosCopied,
             photosMatched = matchedPhotos,
         )
-        RideStateStore.log("SYS", "Fuelio folder sync: ${report.summaryLine()}")
-        return report
     }
 
     /**
@@ -469,7 +503,9 @@ object FuelioSyncManager {
 
         var recalculated = 0
         for (ride in existing) {
-            if (ride.id <= 0L || ride.avgIfeKmpl != null || ride.csvLogPath.isBlank()) continue
+            val needsIfe = ride.avgIfeKmpl == null
+            val needsTelemetryBackfill = ride.minEngineTempC == null || ride.issStopCountDelta == 0
+            if (ride.id <= 0L || (!needsIfe && !needsTelemetryBackfill) || ride.csvLogPath.isBlank()) continue
             val csvFile = File(ride.csvLogPath)
             if (!csvFile.exists() || !csvFile.isFile || !csvFile.canRead()) continue
             val parsed = runCatching {
@@ -482,27 +518,47 @@ object FuelioSyncManager {
                     fuelPricePerLiter = ride.fuelPricePerLiter,
                 )
             }.getOrNull() ?: continue
-            val tripIfe = parsed.avgIfeKmpl ?: continue
-            val effectiveKmpl = tripIfe.coerceAtLeast(5.0)
-            val dist = ride.distanceKm
-            val estFuel = dist / effectiveKmpl
-            val estCost = estFuel * ride.fuelPricePerLiter.coerceAtLeast(0.0)
-            val costPerKm = if (dist >= 0.05) estCost / dist else ride.fuelPricePerLiter.coerceAtLeast(0.0) / effectiveKmpl
-            db.updateRideFuelMetrics(
-                rideId = ride.id,
-                avgIfeKmpl = tripIfe,
-                fuelEfficiencyKmplUsed = effectiveKmpl,
-                estimatedFuelLiters = estFuel,
-                estimatedCostInr = estCost,
-                costPerKmInr = costPerKm,
-            )
-            recalculated++
+
+            var updatedThisRide = false
+            val tripIfe = parsed.avgIfeKmpl
+            if (needsIfe && tripIfe != null) {
+                val effectiveKmpl = tripIfe.coerceAtLeast(5.0)
+                val dist = ride.distanceKm
+                val estFuel = dist / effectiveKmpl
+                val estCost = estFuel * ride.fuelPricePerLiter.coerceAtLeast(0.0)
+                val costPerKm = if (dist >= 0.05) estCost / dist else ride.fuelPricePerLiter.coerceAtLeast(0.0) / effectiveKmpl
+                db.updateRideFuelMetrics(
+                    rideId = ride.id,
+                    avgIfeKmpl = tripIfe,
+                    fuelEfficiencyKmplUsed = effectiveKmpl,
+                    estimatedFuelLiters = estFuel,
+                    estimatedCostInr = estCost,
+                    costPerKmInr = costPerKm,
+                )
+                updatedThisRide = true
+            }
+            val nextMinEng = ride.minEngineTempC ?: parsed.minEngineTempC
+            val nextIssStops = if (ride.issStopCountDelta > 0) ride.issStopCountDelta else parsed.issStopCountDelta
+            val nextIssDur = if (ride.issDurationDelta > 0) ride.issDurationDelta else parsed.issDurationDelta
+            if (nextMinEng != ride.minEngineTempC ||
+                nextIssStops != ride.issStopCountDelta ||
+                nextIssDur != ride.issDurationDelta
+            ) {
+                db.updateRideTelemetryBackfill(
+                    rideId = ride.id,
+                    minEngineTempC = nextMinEng,
+                    issStopCountDelta = nextIssStops,
+                    issDurationDelta = nextIssDur,
+                )
+                updatedThisRide = true
+            }
+            if (updatedThisRide) recalculated++
         }
 
         if (imported > 0 || recalculated > 0) {
             RideStateStore.log(
                 "SYS",
-                "Synced local CSV logs (+$imported imported, $recalculated updated to trip IFE mileage)",
+                "Synced local CSV logs (+$imported imported, $recalculated backfilled from CSV)",
             )
         }
         return imported + recalculated
@@ -618,6 +674,7 @@ object FuelioSyncManager {
             val avgThr = col("avg_throttle_pct").toDoubleOrNull() ?: 0.0
             val maxLoad = col("max_engine_load").toIntOrNull()
             val startEng = col("start_eng_temp_c").toIntOrNull()
+            val minEng = col("min_eng_temp_c").toIntOrNull()
             val avgEng = col("avg_eng_temp_c").toDoubleOrNull()
             val maxEng = col("max_eng_temp_c").toIntOrNull()
             val maxEngRaw = col("max_eng_raw").toIntOrNull()
@@ -672,6 +729,7 @@ object FuelioSyncManager {
                 avgThrottlePct = avgThr,
                 maxEngineLoad = maxLoad,
                 startEngineTempC = startEng,
+                minEngineTempC = minEng,
                 avgEngineTempC = avgEng,
                 maxEngineTempC = maxEng,
                 maxEngineTempRaw = maxEngRaw,

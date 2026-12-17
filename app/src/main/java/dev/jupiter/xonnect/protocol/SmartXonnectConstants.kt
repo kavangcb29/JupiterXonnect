@@ -66,6 +66,7 @@ object InboundPacketId {
     const val SERVICE_DIAGNOSTICS: Int = 0x11
     const val ENGINE_TELEMETRY: Int = 0x18
     const val ECONOMY_TELEMETRY: Int = 0x19
+    const val CALIBRATION_RESPONSE: Int = 0x37
     const val DOC_TRANSFER_REQ: Int = 0x54
     const val MUSIC_COMMAND: Int = 0x6B
     const val AUTH_CHALLENGE: Int = 0xF2

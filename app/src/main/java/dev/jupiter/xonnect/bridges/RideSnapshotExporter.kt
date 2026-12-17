@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
 import androidx.core.content.FileProvider
+import dev.jupiter.xonnect.data.RideRecord
 import dev.jupiter.xonnect.protocol.JupiterTelemetryState
 import dev.jupiter.xonnect.state.RideStateStore
 import java.io.File
@@ -64,35 +65,65 @@ object RideSnapshotExporter {
         context.startActivity(chooser)
     }
 
+    /**
+     * Generates a shareable PNG summary card for any persisted [RideRecord] in Ride History.
+     */
+    fun saveRideSummaryCard(
+        context: Context,
+        ride: RideRecord,
+    ): Pair<File, Uri>? = runCatching {
+        val dir = File(context.cacheDir, "snapshots").apply { mkdirs() }
+        val file = File(dir, "jupiter_ride_card_${ride.id}.png")
+        val bmp = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+
+        val dateStr = SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.US).format(Date(ride.startTimeMs))
+        val durMin = ride.durationSec / 60L
+        val durSec = ride.durationSec % 60L
+        val durLabel = if (durMin > 0) "${durMin}m ${durSec}s" else "${durSec}s"
+        val rows = listOf(
+            listOf(
+                "Distance" to "%.2f km".format(Locale.US, ride.distanceKm),
+                "Duration" to durLabel,
+                "Est. Cost" to "Rs %.2f".format(Locale.US, ride.estimatedCostInr),
+            ),
+            listOf(
+                "Avg / Max Spd" to "%.1f / %d".format(Locale.US, ride.avgSpeedKph, ride.maxSpeedKph),
+                "Avg / Max RPM" to "${ride.avgRpm} / ${ride.maxRpm}",
+                "Max Throttle" to "%.1f%%".format(Locale.US, ride.maxThrottlePct),
+            ),
+            listOf(
+                "Trip IFE" to (ride.avgIfeKmpl?.let { "%.1f km/L".format(Locale.US, it) } ?: "%.1f km/L".format(Locale.US, ride.fuelEfficiencyKmplUsed)),
+                "Cluster AFE" to (ride.avgAfeKmpl?.let { "%.1f km/L".format(Locale.US, it) } ?: "—"),
+                "Fuel Used" to "%.2f L".format(Locale.US, ride.estimatedFuelLiters),
+            ),
+            listOf(
+                "Eng Min / Avg" to "${ride.minEngineTempC ?: "—"} / ${ride.avgEngineTempC?.let { "%.0f".format(Locale.US, it) } ?: "—"}°C",
+                "Eng Max / Raw" to "${ride.maxEngineTempC ?: "—"}°C / ${ride.maxEngineTempRaw ?: "—"}",
+                "Intake Min/Max" to "${ride.minIntakeTempC ?: "—"}..${ride.maxIntakeTempC ?: "—"}°C",
+            ),
+            listOf(
+                "iSS Stops" to if (ride.issDurationDelta > 0) "${ride.issStopCountDelta} (${ride.issDurationDelta}s)" else "${ride.issStopCountDelta}",
+                "Battery Avg/Max" to "${ride.avgBatteryV?.let { "%.1f".format(Locale.US, it) } ?: "—"} / ${ride.maxBatteryV?.let { "%.1f".format(Locale.US, it) } ?: "—"}V",
+                "Health" to ride.engineConditionHeadline,
+            ),
+            listOf(
+                "Eco / Power" to "${ride.ecoFrames} / ${ride.powerFrames}",
+                "Samples" to "${ride.sampleCount}",
+                "Scooter" to ride.scooterName.take(12),
+            ),
+        )
+        drawTileCard(Canvas(bmp), ride.title, dateStr, rows)
+        FileOutputStream(file).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+        bmp.recycle()
+
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        file to uri
+    }.onFailure {
+        RideStateStore.log("SYS", "Ride card export failed: ${it.message}")
+    }.getOrNull()
+
     private fun drawCard(c: Canvas, t: JupiterTelemetryState, scooterName: String) {
-        c.drawColor(Color.parseColor("#0B1220"))
-
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#F8FAFC")
-            textSize = 54f
-            isFakeBoldText = true
-        }
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#38BDF8")
-            textSize = 30f
-        }
-        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#94A3B8")
-            textSize = 26f
-        }
-        val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#F1F5F9")
-            textSize = 38f
-            isFakeBoldText = true
-        }
-        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#131D31")
-        }
-
         val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-        c.drawText("JupiterXonnect ECU Snapshot", 56f, 92f, titlePaint)
-        c.drawText("$scooterName  •  $timeStr", 56f, 140f, subPaint)
-
         val rows = listOf(
             listOf(
                 "Speed" to (t.speedKph?.let { "$it km/h" } ?: "—"),
@@ -125,6 +156,41 @@ object RideSnapshotExporter {
                 "Cap SS Bit" to (t.captureScreenshotFlag?.toString() ?: "0"),
             ),
         )
+        drawTileCard(c, "JupiterXonnect ECU Snapshot", "$scooterName  •  $timeStr", rows)
+    }
+
+    private fun drawTileCard(
+        c: Canvas,
+        headerTitle: String,
+        subtitle: String,
+        rows: List<List<Pair<String, String>>>,
+    ) {
+        c.drawColor(Color.parseColor("#0B1220"))
+
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F8FAFC")
+            textSize = 50f
+            isFakeBoldText = true
+        }
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#38BDF8")
+            textSize = 30f
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#94A3B8")
+            textSize = 25f
+        }
+        val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F1F5F9")
+            textSize = 34f
+            isFakeBoldText = true
+        }
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#131D31")
+        }
+
+        c.drawText(headerTitle, 56f, 92f, titlePaint)
+        c.drawText(subtitle, 56f, 140f, subPaint)
 
         var y = 185f
         rows.forEach { row ->

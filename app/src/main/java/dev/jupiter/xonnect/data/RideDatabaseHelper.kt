@@ -51,6 +51,7 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 max_engine_load INTEGER,
                 avg_engine_load REAL,
                 start_engine_temp_c INTEGER,
+                min_engine_temp_c INTEGER,
                 avg_engine_temp_c REAL,
                 max_engine_temp_c INTEGER,
                 max_engine_temp_raw INTEGER,
@@ -138,6 +139,9 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 3) {
             runCatching { db.execSQL("ALTER TABLE $TABLE_RIDES ADD COLUMN avg_ife_kmpl REAL") }
         }
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("ALTER TABLE $TABLE_RIDES ADD COLUMN min_engine_temp_c INTEGER") }
+        }
     }
 
     @Synchronized
@@ -162,6 +166,7 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
             putNullableInt("max_engine_load", record.maxEngineLoad)
             putNullableDouble("avg_engine_load", record.avgEngineLoad)
             putNullableInt("start_engine_temp_c", record.startEngineTempC)
+            putNullableInt("min_engine_temp_c", record.minEngineTempC)
             putNullableDouble("avg_engine_temp_c", record.avgEngineTempC)
             putNullableInt("max_engine_temp_c", record.maxEngineTempC)
             putNullableInt("max_engine_temp_raw", record.maxEngineTempRaw)
@@ -250,6 +255,21 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put("estimated_fuel_liters", estimatedFuelLiters)
             put("estimated_cost_inr", estimatedCostInr)
             putNullableDouble("cost_per_km_inr", costPerKmInr)
+        }
+        writableDatabase.update(TABLE_RIDES, cv, "id = ?", arrayOf(rideId.toString()))
+    }
+
+    @Synchronized
+    fun updateRideTelemetryBackfill(
+        rideId: Long,
+        minEngineTempC: Int?,
+        issStopCountDelta: Int,
+        issDurationDelta: Int,
+    ) {
+        val cv = ContentValues().apply {
+            putNullableInt("min_engine_temp_c", minEngineTempC)
+            put("iss_stop_delta", issStopCountDelta)
+            put("iss_duration_delta", issDurationDelta)
         }
         writableDatabase.update(TABLE_RIDES, cv, "id = ?", arrayOf(rideId.toString()))
     }
@@ -403,7 +423,7 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
         w.appendLine("# RIDES (${rides.size})")
         w.appendLine(
             "id,title,start_ms,duration_s,distance_km,max_speed_kph,max_rpm,max_throttle_pct,avg_throttle_pct," +
-                "max_engine_load,start_eng_temp_c,avg_eng_temp_c,max_eng_temp_c,max_eng_raw," +
+                "max_engine_load,start_eng_temp_c,min_eng_temp_c,avg_eng_temp_c,max_eng_temp_c,max_eng_raw," +
                 "min_intake_c,avg_intake_c,max_intake_c,max_intake_raw,min_map,max_map,baro," +
                 "max_inj_us,avg_inj_us,accum_inj_delta,min_batt_v,max_batt_v,est_fuel_l,est_cost_inr," +
                 "cost_per_km_inr,kmpl_used,engine_condition,mil_codes,isg_codes,iss_stops,samples,photos"
@@ -415,7 +435,7 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
             w.appendLine(
                 "${r.id},$cleanTitle,${r.startTimeMs},${r.durationSec},${fmt2(r.distanceKm)}," +
                     "${r.maxSpeedKph},${r.maxRpm},${fmt1(r.maxThrottlePct)},${fmt1(r.avgThrottlePct)}," +
-                    "${r.maxEngineLoad ?: ""},${r.startEngineTempC ?: ""},${r.avgEngineTempC?.let(::fmt1) ?: ""}," +
+                    "${r.maxEngineLoad ?: ""},${r.startEngineTempC ?: ""},${r.minEngineTempC ?: ""},${r.avgEngineTempC?.let(::fmt1) ?: ""}," +
                     "${r.maxEngineTempC ?: ""},${r.maxEngineTempRaw ?: ""},${r.minIntakeTempC ?: ""}," +
                     "${r.avgIntakeTempC?.let(::fmt1) ?: ""},${r.maxIntakeTempC ?: ""},${r.maxIntakeTempRaw ?: ""}," +
                     "${r.minMapRaw ?: ""},${r.maxMapRaw ?: ""},${r.baroRaw ?: ""},${r.maxInjTimeUs ?: ""}," +
@@ -469,6 +489,7 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
             maxEngineLoad = c.getOptInt("max_engine_load"),
             avgEngineLoad = c.getOptDouble("avg_engine_load"),
             startEngineTempC = c.getOptInt("start_engine_temp_c"),
+            minEngineTempC = c.getOptInt("min_engine_temp_c"),
             avgEngineTempC = c.getOptDouble("avg_engine_temp_c"),
             maxEngineTempC = c.getOptInt("max_engine_temp_c"),
             maxEngineTempRaw = c.getOptInt("max_engine_temp_raw"),
@@ -555,7 +576,7 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "jupiter_xonnect.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
         private const val TABLE_RIDES = "rides"
         private const val TABLE_FUEL = "fuel_logs"
     }

@@ -107,6 +107,15 @@ sealed interface InboundEvent {
     data class MediaCommand(val command: ClusterMediaCommand) : InboundEvent
     data class AuthChallengeDetected(val challengeHex: String) : InboundEvent
     data class DocTransferRequest(val picNo: Int, val frameNo: Int) : InboundEvent
+    data class CalibrationResponse(
+        val command: Int,
+        val calibrationId: Int,
+        val length: Int,
+        val dataBytes: List<Int>,
+        val valueBe16: Int,
+        val valueLe32: Int,
+        val rawHex: String,
+    ) : InboundEvent
     data class UnmappedFrame(val startByte: Int, val dataId: Int, val raw: ByteArray) : InboundEvent
 }
 
@@ -144,6 +153,15 @@ object JupiterTelemetryDecoder {
             InboundPacketId.DOC_TRANSFER_REQ -> InboundEvent.DocTransferRequest(
                 picNo = u8(raw, 2),
                 frameNo = u16BE(raw, 5),
+            )
+            InboundPacketId.CALIBRATION_RESPONSE -> InboundEvent.CalibrationResponse(
+                command = u8(raw, 2),
+                calibrationId = u8(raw, 3),
+                length = u8(raw, 4),
+                dataBytes = (5..8).map { u8(raw, it) },
+                valueBe16 = u16BE(raw, 7),
+                valueLe32 = u8(raw, 5) or (u8(raw, 6) shl 8) or (u8(raw, 7) shl 16) or (u8(raw, 8) shl 24),
+                rawHex = raw.joinToString(" ") { "%02X".format(it) },
             )
             else -> InboundEvent.UnmappedFrame(b0, b1, raw)
         }

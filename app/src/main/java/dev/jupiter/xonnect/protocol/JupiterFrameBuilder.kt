@@ -1,5 +1,6 @@
 package dev.jupiter.xonnect.protocol
 
+import java.math.BigInteger
 import java.util.Calendar
 import kotlin.math.ceil
 
@@ -97,7 +98,7 @@ object JupiterFrameBuilder {
     ): ByteArray {
         val dist = distanceToTurnMeters.coerceIn(0, 65535)
         val eta = etaMinutes.coerceIn(0, 65535)
-        val rem = if (remainingTripMeters > 0) remainingTripMeters.coerceAtMost(0xFFFFFF) else dist
+        val rem = if (!active) 0 else remainingTripMeters.coerceIn(0, 0xFFFFFF)
 
         val b = ByteArray(FRAME_SIZE)
         b[0] = OutboundPacketId.START_CONTROL.toByte()
@@ -137,30 +138,39 @@ object JupiterFrameBuilder {
     fun riderName0x52(name: String): ByteArray = textFrame20(OutboundPacketId.RIDER_NAME, name)
 
     /**
-     * `0x5B 0x62` Jupiter 125 track title frame (matches `BleMusicDataSourceImpl` + `returnMusicPacket(..., 98)`).
+     * `0x5B 0x62` Jupiter 125 track title frame (16-byte payload + checksum at `b[18]`).
      */
-    fun musicTitle0x62(title: String): ByteArray = textFrame20(OutboundPacketId.MEDIA_TRACK_TITLE, title)
+    fun musicTitle0x62(title: String): ByteArray =
+        textFrame20(OutboundPacketId.MEDIA_TRACK_TITLE, title, maxPayloadBytes = 16, withChecksum = true)
 
     /**
-     * `0x5B 0x63` Jupiter 125 artist name frame (matches `BleMusicDataSourceImpl` + `returnMusicPacket(..., 99)`).
+     * `0x5B 0x63` Jupiter 125 artist name frame (16-byte payload + checksum at `b[18]`).
      */
-    fun musicArtist0x63(artist: String): ByteArray = textFrame20(OutboundPacketId.MEDIA_ARTIST, artist)
+    fun musicArtist0x63(artist: String): ByteArray =
+        textFrame20(OutboundPacketId.MEDIA_ARTIST, artist, maxPayloadBytes = 16, withChecksum = true)
 
     /**
-     * Music metadata frame (`0x61` album, `0x62` title, `0x63` Jupiter artist, `0x65` Raider artist).
-     * Matches `BlePacketsProvider.returnMusicPacket`: `[5B, dataId] + 17 bytes 0x00-padded + [FF]`.
+     * Music metadata frame (`0x61` album, `0x62` title, `0x63` Jupiter artist).
+     * Uses 16-byte payload + `JUPITER_U566` checksum at `b[18]` + `0xFF` end byte.
      */
-    fun mediaMeta(dataId: Int, text: String): ByteArray = textFrame20(dataId, text)
+    fun mediaMeta(dataId: Int, text: String): ByteArray =
+        textFrame20(dataId, text, maxPayloadBytes = 16, withChecksum = true)
 
     /**
      * `0x5B 0x60` play/pause/stop state + media volume frame for `JUPITER_U566`.
-     * Matches TVS `BlePacketsProvider.returnPlayPauseState` + `getCurrentState` + `addMusicVolume`:
-     * `b[3]`: `0` = Playing, `1` = Paused, `4` = Stopped; `b[7]`: stream volume percentage (`0..100`); `b[19] = 0xFF`.
+     * Matches TVS `BlePacketsProvider.returnPlayPauseState` & `RideLink` (`0x00` = playing,
+     * `0x01` = paused, `0x04` = stopped; `b[7]` = volume %) with checksum at `b[18]`.
+     *
+     * When [includeTrackProgress] is true and [durationMs] > 0, populates `returnPlayPauseStateU577`
+     * elapsed/total time bytes (`b[4]=0x01, b[5]=curMin, b[6]=curSec, b[12]=totMin, b[13]=totSec`).
      */
     fun playPauseState0x60(
         isPlaying: Boolean,
         volumePercent: Int = 80,
         isStopped: Boolean = false,
+        positionMs: Long = 0L,
+        durationMs: Long = 0L,
+        includeTrackProgress: Boolean = false,
     ): ByteArray {
         val b = ByteArray(FRAME_SIZE)
         b[0] = OutboundPacketId.START_PHONE.toByte()
@@ -171,9 +181,18 @@ object JupiterFrameBuilder {
             isPlaying -> 0x00
             else -> 0x01
         }.toByte()
+        if (includeTrackProgress && !isStopped && durationMs > 0L) {
+            val curTotalSec = (positionMs.coerceIn(0L, durationMs) / 1000L).toInt()
+            val durTotalSec = (durationMs / 1000L).toInt()
+            b[4] = 0x01
+            b[5] = (curTotalSec / 60).coerceIn(0, 255).toByte()
+            b[6] = (curTotalSec % 60).coerceIn(0, 59).toByte()
+            b[12] = (durTotalSec / 60).coerceIn(0, 255).toByte()
+            b[13] = (durTotalSec % 60).coerceIn(0, 59).toByte()
+        }
         b[7] = volumePercent.coerceIn(0, 100).toByte()
         b[19] = END_BYTE
-        return b
+        return applyChecksum(b)
     }
 
     /**
@@ -204,6 +223,81 @@ object JupiterFrameBuilder {
         b[19] = END_BYTE
         return b
     }
+
+    /**
+     * `0x5B 0x73` Follow-Me headlamp timer for `JUPITER_U566` (10s, 20s, or 30s).
+     * Frame: `5B 73 0A 12 02 00 00 <msHi> <msLo> <checksum> 00... FF` (checksums: `0xAB`, `0x74`, `0x3D`).
+     */
+    fun followMeHeadlamp0x73(seconds: Int): ByteArray {
+        val clampedSec = when {
+            seconds <= 15 -> 10
+            seconds <= 25 -> 20
+            else -> 30
+        }
+        val ms = clampedSec * 1000
+        val hi = (ms ushr 8) and 0xFF
+        val lo = ms and 0xFF
+        val cmd = 0x0A
+        val id = 0x12
+        val len = 0x02
+        val cksum = (-(cmd + id + len + hi + lo)) and 0xFF
+        val b = ByteArray(FRAME_SIZE)
+        b[0] = OutboundPacketId.START_PHONE.toByte()
+        b[1] = OutboundPacketId.CALIBRATION.toByte()
+        b[2] = cmd.toByte()
+        b[3] = id.toByte()
+        b[4] = len.toByte()
+        b[5] = 0x00
+        b[6] = 0x00
+        b[7] = hi.toByte()
+        b[8] = lo.toByte()
+        b[9] = cksum.toByte()
+        b[19] = END_BYTE
+        return b
+    }
+
+    /**
+     * Generic `0x5B 0x73` calibration command (`BlePacketsProvider.sendCalibrationUpdate`):
+     * `5B 73 <command> <id> <len> <data4> <checksum> 00... FF`.
+     * Commands: `0x05` (Read), `0x08` (Write Request), `0x0A` (Write).
+     * IDs: `9` (iSS wait timer), `18` (Follow-Me headlamp), `23` (TSL auto-cancel).
+     */
+    fun calibrationUpdate0x73(
+        calibrationId: Int,
+        value: Int,
+        command: Int = CALIBRATION_CMD_WRITE,
+    ): ByteArray {
+        require(value >= 0) { "Calibration value must not be negative" }
+        val raw = BigInteger.valueOf(value.toLong()).toByteArray().reversedArray()
+        val len = raw.size.coerceIn(1, 4)
+        val data4 = ByteArray(4)
+        val offset = 4 - len
+        for (i in 0 until len) {
+            data4[offset + i] = raw[i]
+        }
+        val sum = command + calibrationId + len + data4.sumOf { it.toInt() }
+        val b = ByteArray(FRAME_SIZE)
+        b[0] = OutboundPacketId.START_PHONE.toByte()
+        b[1] = OutboundPacketId.CALIBRATION.toByte()
+        b[2] = (command and 0xFF).toByte()
+        b[3] = (calibrationId and 0xFF).toByte()
+        b[4] = len.toByte()
+        data4.copyInto(b, destinationOffset = 5)
+        b[9] = ((-sum) and 0xFF).toByte()
+        b[19] = END_BYTE
+        return b
+    }
+
+    fun calibrationRead0x73(calibrationId: Int): ByteArray =
+        calibrationUpdate0x73(calibrationId = calibrationId, value = 0, command = CALIBRATION_CMD_READ)
+
+    const val CALIBRATION_CMD_READ = 0x05
+    const val CALIBRATION_CMD_WRITE_REQUEST = 0x08
+    const val CALIBRATION_CMD_WRITE = 0x0A
+
+    const val CALIBRATION_ID_ISS_WAIT = 9
+    const val CALIBRATION_ID_FOLLOW_ME_HEADLAMP = 18
+    const val CALIBRATION_ID_TSL_AUTO_CANCEL = 23
 
     /**
      * Single 20-byte `0x5B 0x43` caller packet for `JUPITER_U566`
@@ -244,14 +338,20 @@ object JupiterFrameBuilder {
         return b
     }
 
-    private fun textFrame20(dataId: Int, text: String): ByteArray {
-        val clean = JupiterTextSanitizer.sanitize(text, maxBytes = 17)
-        val bytes = JupiterTextSanitizer.truncateUtf8Bytes(clean, 17)
+    private fun textFrame20(
+        dataId: Int,
+        text: String,
+        maxPayloadBytes: Int = 17,
+        withChecksum: Boolean = false,
+    ): ByteArray {
+        val limit = maxPayloadBytes.coerceIn(1, 17)
+        val clean = JupiterTextSanitizer.sanitize(text, maxBytes = limit)
+        val bytes = JupiterTextSanitizer.truncateUtf8Bytes(clean, limit)
         val b = ByteArray(FRAME_SIZE)
         b[0] = OutboundPacketId.START_PHONE.toByte()
         b[1] = dataId.toByte()
         bytes.copyInto(b, destinationOffset = 2)
         b[19] = END_BYTE
-        return b
+        return if (withChecksum) applyChecksum(b) else b
     }
 }

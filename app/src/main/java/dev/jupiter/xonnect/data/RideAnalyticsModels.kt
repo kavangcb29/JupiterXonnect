@@ -72,6 +72,7 @@ data class RideRecord(
     val maxEngineLoad: Int? = null,
     val avgEngineLoad: Double? = null,
     val startEngineTempC: Int? = null,
+    val minEngineTempC: Int? = null,
     val avgEngineTempC: Double? = null,
     val maxEngineTempC: Int? = null,
     val maxEngineTempRaw: Int? = null,
@@ -339,6 +340,7 @@ class ActiveRideAccumulator(
     private var maxEngineLoad: Int? = null
 
     private var startEngineTempC: Int? = null
+    private var minEngineTempC: Int? = null
     private var engineTempSum: Long = 0L
     private var engineTempCount: Int = 0
     var maxEngineTempC: Int? = null
@@ -382,6 +384,16 @@ class ActiveRideAccumulator(
     private var endIssCount: Int? = null
     private var startIssDur: Int? = null
     private var endIssDur: Int? = null
+    private var prevIssActive: Boolean = false
+    private var issActiveStartedAtMs: Long? = null
+    private var issActiveStopCount: Int = 0
+    private var issActiveDurationMs: Long = 0L
+    private var seenRunningEngine: Boolean = false
+    private var inEcuIdleStop: Boolean = false
+    private var ecuIdleStopStartMs: Long = 0L
+    private var lastEcuIdleStopFrameMs: Long = 0L
+    private var ecuIdleStopCount: Int = 0
+    private var ecuIdleStopDurationMs: Long = 0L
 
     private var ecoFrames: Int = 0
     private var powerFrames: Int = 0
@@ -435,21 +447,75 @@ class ActiveRideAccumulator(
                     rpmCount++
                     if (rpm > maxRpm) maxRpm = rpm
                 }
+                val spdVal = state.speedKph
+                val rpmVal = state.engineRpm
+                val battVal = state.batteryVoltage
+                if (state.ignitionOn == false) {
+                    inEcuIdleStop = false
+                } else if (rpmVal != null && rpmVal >= 500) {
+                    if (inEcuIdleStop) {
+                        val stopDur = nowMs - ecuIdleStopStartMs
+                        if (stopDur >= 2_000L && (nowMs - lastEcuIdleStopFrameMs) <= 15_000L) {
+                            ecuIdleStopCount++
+                            ecuIdleStopDurationMs += stopDur
+                        }
+                        inEcuIdleStop = false
+                    }
+                    seenRunningEngine = true
+                } else if (
+                    seenRunningEngine &&
+                    rpmVal == 0 &&
+                    spdVal != null &&
+                    spdVal <= 2 &&
+                    (battVal == null || battVal >= 10.5)
+                ) {
+                    if (inEcuIdleStop && (nowMs - lastEcuIdleStopFrameMs) > 15_000L) {
+                        inEcuIdleStop = false
+                    }
+                    if (!inEcuIdleStop) {
+                        inEcuIdleStop = true
+                        ecuIdleStopStartMs = nowMs
+                    }
+                    lastEcuIdleStopFrameMs = nowMs
+                } else if (spdVal != null && spdVal > 2) {
+                    inEcuIdleStop = false
+                }
                 state.throttlePercent?.let { thr ->
                     throttleSum += thr
                     throttleCount++
                     if (thr > maxThrottlePct) maxThrottlePct = thr
                 }
                 if (state.isPowerMode) powerFrames++ else ecoFrames++
+            } else {
+                inEcuIdleStop = false
             }
         }
 
         if (dataId == 0x11) {
+            if (isKeyOffDecay) {
+                inEcuIdleStop = false
+                issActiveStartedAtMs = null
+                prevIssActive = false
+            }
             if (state.milCheckEngineOn) milOnAny = true
             state.milBlinkCode?.takeIf { it > 0 }?.let { milBlinkCodes.add(it) }
             state.isgBlinkCode?.takeIf { it > 0 }?.let { isgBlinkCodes.add(it) }
             if (state.fuelSensorFailure) fuelSensorFaultAny = true
             if (state.serviceReminderDue) serviceDueAny = true
+            if (!isKeyOffDecay) {
+                if (state.issActive) {
+                    if (!prevIssActive) {
+                        issActiveStopCount++
+                        issActiveStartedAtMs = nowMs
+                    }
+                } else if (prevIssActive) {
+                    issActiveStartedAtMs?.let { started ->
+                        if (nowMs > started) issActiveDurationMs += (nowMs - started)
+                    }
+                    issActiveStartedAtMs = null
+                }
+                prevIssActive = state.issActive
+            }
         }
 
         if (dataId == 0x18) {
@@ -462,6 +528,7 @@ class ActiveRideAccumulator(
             if (engRawValid) {
                 state.engineTempC?.let { c ->
                     if (startEngineTempC == null) startEngineTempC = c
+                    if (minEngineTempC == null || c < minEngineTempC!!) minEngineTempC = c
                     engineTempSum += c
                     engineTempCount++
                     if (maxEngineTempC == null || c > maxEngineTempC!!) maxEngineTempC = c
@@ -597,6 +664,7 @@ class ActiveRideAccumulator(
             maxEngineLoad = maxEngineLoad,
             avgEngineLoad = if (engineLoadCount > 0) engineLoadSum.toDouble() / engineLoadCount else null,
             startEngineTempC = startEngineTempC,
+            minEngineTempC = minEngineTempC,
             avgEngineTempC = if (engineTempCount > 0) engineTempSum.toDouble() / engineTempCount else null,
             maxEngineTempC = maxEngineTempC,
             maxEngineTempRaw = maxEngineTempRaw,
@@ -623,12 +691,28 @@ class ActiveRideAccumulator(
             avgAfeKmpl = avgAfe,
             avgIfeKmpl = avgIfe,
             bestIfeKmpl = bestIfeKmpl,
-            issStopCountDelta = if (startIssCount != null && endIssCount != null) {
-                (endIssCount!! - startIssCount!!).coerceAtLeast(0)
-            } else 0,
-            issDurationDelta = if (startIssDur != null && endIssDur != null) {
-                (endIssDur!! - startIssDur!!).coerceAtLeast(0)
-            } else 0,
+            issStopCountDelta = run {
+                val hwStops = if (startIssCount != null && endIssCount != null) {
+                    (endIssCount!! - startIssCount!!).coerceAtLeast(0)
+                } else 0
+                when {
+                    hwStops > 0 -> hwStops
+                    issActiveStopCount > 0 -> issActiveStopCount
+                    else -> ecuIdleStopCount
+                }
+            },
+            issDurationDelta = run {
+                val hwDur = if (startIssDur != null && endIssDur != null) {
+                    (endIssDur!! - startIssDur!!).coerceAtLeast(0)
+                } else 0
+                val activeDurSec = ((issActiveDurationMs + (issActiveStartedAtMs?.let { (endTimeMs - it).coerceAtLeast(0L) } ?: 0L)) / 1000L).toInt()
+                val ecuDurSec = (ecuIdleStopDurationMs / 1000L).toInt()
+                when {
+                    hwDur > 0 -> hwDur
+                    activeDurSec > 0 -> activeDurSec
+                    else -> ecuDurSec
+                }
+            },
             ecoFrames = ecoFrames,
             powerFrames = powerFrames,
             engineConditionSeverity = health.severity,
@@ -662,6 +746,285 @@ class ActiveRideAccumulator(
             }
             val stamp = SimpleDateFormat("MMM dd, HH:mm", Locale.US).format(Date(startTimeMs))
             return "$period • $stamp"
+        }
+    }
+}
+
+/**
+ * Last valid scooter dashboard readings persisted across app restarts and key-off disconnects.
+ * Key-off capacitor decay (< 9.0V) and zero-placeholder odometers are filtered out so the
+ * Home screen retains trustworthy last-known values until the next live BLE session.
+ */
+data class LastScooterSnapshot(
+    val odometerKm: Double? = null,
+    val tripFKm: Double? = null,
+    val fuelBars: Int? = null,
+    val fuelReserve: Boolean = false,
+    val batteryVoltage: Double? = null,
+    val distanceToEmptyKm: Int? = null,
+    val averageFuelEconomyKmpl: Int? = null,
+    val engineTempC: Int? = null,
+    val intakeAirTempC: Int? = null,
+    val issCount: Int? = null,
+    val isPowerMode: Boolean = false,
+    val serviceReminderDue: Boolean = false,
+    val milCheckEngineOn: Boolean = false,
+    val fuelSensorFailure: Boolean = false,
+    val updatedAtMs: Long = 0L,
+) {
+    fun mergeFrom(t: JupiterTelemetryState, nowMs: Long = System.currentTimeMillis()): LastScooterSnapshot {
+        val nextOdo = t.odometerKm?.takeIf { it > 0.0 } ?: odometerKm
+        val nextTripF = t.tripFKm?.takeIf { it >= 0.0 } ?: tripFKm
+        val nextFuelBars = t.fuelBars ?: fuelBars
+        val nextFuelReserve = if (t.fuelBars != null) t.fuelReserve else fuelReserve
+        val nextBattery = t.batteryVoltage?.takeIf { it >= MIN_VALID_BATTERY_V } ?: batteryVoltage
+        val nextDte = t.distanceToEmptyKm ?: distanceToEmptyKm
+        val nextAfe = t.averageFuelEconomyKmpl?.takeIf { it > 0 } ?: averageFuelEconomyKmpl
+        val nextEngTemp = t.engineTempC ?: engineTempC
+        val nextIntakeTemp = t.intakeAirTempC ?: intakeAirTempC
+        val nextIssCount = t.issCount ?: issCount
+        val isLikelyKeyOffFrame = (t.batteryVoltage != null && t.batteryVoltage < MIN_VALID_BATTERY_V) ||
+            t.ignitionOn == false ||
+            (t.odometerKm != null && t.odometerKm <= 0.0)
+        val hasModeSample = !isLikelyKeyOffFrame && (
+            t.isPowerMode || (t.engineRpm ?: 0) > 0 || (t.speedKph ?: 0) > 0
+        )
+        val nextMode = if (hasModeSample) t.isPowerMode else isPowerMode
+        val nextServiceDue = if (!isLikelyKeyOffFrame && (t.vehicleState1 != null || t.vehicleDiagnosticsRaw != null)) {
+            t.serviceReminderDue
+        } else {
+            serviceReminderDue
+        }
+        val nextMilOn = if (!isLikelyKeyOffFrame && t.vehicleDiagnosticsRaw != null) t.milCheckEngineOn else milCheckEngineOn
+        val nextFuelFault = if (!isLikelyKeyOffFrame && t.vehicleState1 != null) t.fuelSensorFailure else fuelSensorFailure
+        return copy(
+            odometerKm = nextOdo,
+            tripFKm = nextTripF,
+            fuelBars = nextFuelBars,
+            fuelReserve = nextFuelReserve,
+            batteryVoltage = nextBattery,
+            distanceToEmptyKm = nextDte,
+            averageFuelEconomyKmpl = nextAfe,
+            engineTempC = nextEngTemp,
+            intakeAirTempC = nextIntakeTemp,
+            issCount = nextIssCount,
+            isPowerMode = nextMode,
+            serviceReminderDue = nextServiceDue,
+            milCheckEngineOn = nextMilOn,
+            fuelSensorFailure = nextFuelFault,
+            updatedAtMs = nowMs,
+        )
+    }
+
+    fun hasAnyMetric(): Boolean =
+        odometerKm != null || tripFKm != null || fuelBars != null || batteryVoltage != null ||
+            distanceToEmptyKm != null || averageFuelEconomyKmpl != null || engineTempC != null
+
+    companion object {
+        const val MIN_VALID_BATTERY_V = 9.0
+    }
+}
+
+/**
+ * Resolved Home-screen dashboard state combining live telemetry, persisted snapshot,
+ * ride history, and fuel logs so Odometer and key scooter stats never blank out offline.
+ */
+data class HomeScooterStats(
+    val isLive: Boolean,
+    val speedKph: Int? = null,
+    val engineRpm: Int? = null,
+    val odometerKm: Double? = null,
+    val odometerSourceLabel: String? = null,
+    val tripFKm: Double? = null,
+    val fuelBars: Int? = null,
+    val fuelReserve: Boolean = false,
+    val batteryVoltage: Double? = null,
+    val distanceToEmptyKm: Int? = null,
+    val clusterAfeKmpl: Int? = null,
+    val latestRideIfeKmpl: Double? = null,
+    val engineTempC: Int? = null,
+    val intakeAirTempC: Int? = null,
+    val issCount: Int? = null,
+    val rideModeLabel: String? = null,
+    val healthSeverity: EngineHealthSeverity = EngineHealthSeverity.OK,
+    val healthHeadline: String = "Ready",
+    val lastUpdatedAtMs: Long? = null,
+    val totalRides: Int = 0,
+    val totalLoggedDistanceKm: Double = 0.0,
+    val totalEstimatedCostInr: Double = 0.0,
+    val latestRide: RideRecord? = null,
+    val latestFuel: FuelFillEntry? = null,
+    val realMileageKmpl: Double? = null,
+) {
+    companion object {
+        private data class OdoCandidate(
+            val valueKm: Double,
+            val sourceLabel: String,
+            val timestampMs: Long?,
+        )
+
+        fun resolve(
+            live: JupiterTelemetryState,
+            isLiveConnected: Boolean,
+            cachedSnapshot: LastScooterSnapshot?,
+            rideHistory: List<RideRecord>,
+            fuelLogs: List<FuelFillEntry>,
+            fuelSummary: FuelSummaryStats,
+        ): HomeScooterStats {
+            val latestRide = rideHistory.maxByOrNull { it.startTimeMs }
+            val latestFuel = fuelLogs.maxWithOrNull(
+                compareBy<FuelFillEntry> { it.timestampMs }.thenBy { it.odometerKm }
+            )
+
+            val liveOdo = if (isLiveConnected) live.odometerKm?.takeIf { it > 0.0 } else null
+            val chosenOdo: OdoCandidate? = if (liveOdo != null) {
+                OdoCandidate(liveOdo, "Live Cluster", live.lastFrameAtMs.takeIf { it > 0L })
+            } else {
+                buildList {
+                    cachedSnapshot?.odometerKm?.takeIf { it > 0.0 }?.let {
+                        add(OdoCandidate(it, "Last BLE Sync", cachedSnapshot.updatedAtMs.takeIf { ts -> ts > 0L }))
+                    }
+                    rideHistory.forEach { ride ->
+                        val rideOdo = ride.endOdoKm?.takeIf { it > 0.0 } ?: ride.startOdoKm?.takeIf { it > 0.0 }
+                        if (rideOdo != null) {
+                            add(OdoCandidate(rideOdo, "Ride Log", ride.endTimeMs.takeIf { ts -> ts > 0L }))
+                        }
+                    }
+                    fuelLogs.forEach { fuel ->
+                        if (fuel.odometerKm > 0.0) {
+                            add(OdoCandidate(fuel.odometerKm, "Fuel Log", fuel.timestampMs.takeIf { ts -> ts > 0L }))
+                        }
+                    }
+                }.maxWithOrNull(
+                    compareBy<OdoCandidate> { it.valueKm }.thenBy { it.timestampMs ?: 0L }
+                )
+            }
+
+            val fuelBars = (if (isLiveConnected) live.fuelBars else null)
+                ?: cachedSnapshot?.fuelBars
+                ?: latestRide?.endFuelBars
+                ?: latestFuel?.fuelBarsAfter
+
+            val fuelReserve = when {
+                isLiveConnected && live.fuelBars != null -> live.fuelReserve
+                cachedSnapshot?.fuelBars != null -> cachedSnapshot.fuelReserve
+                fuelBars != null -> fuelBars <= 1
+                else -> false
+            }
+
+            val batteryVoltage = (if (isLiveConnected) live.batteryVoltage?.takeIf { it >= LastScooterSnapshot.MIN_VALID_BATTERY_V } else null)
+                ?: cachedSnapshot?.batteryVoltage?.takeIf { it >= LastScooterSnapshot.MIN_VALID_BATTERY_V }
+                ?: latestRide?.avgBatteryV?.takeIf { it >= LastScooterSnapshot.MIN_VALID_BATTERY_V }
+
+            val tripFKm = (if (isLiveConnected) live.tripFKm?.takeIf { it >= 0.0 } else null)
+                ?: cachedSnapshot?.tripFKm
+
+            val dteKm = (if (isLiveConnected) live.distanceToEmptyKm else null)
+                ?: cachedSnapshot?.distanceToEmptyKm
+                ?: latestRide?.endDteKm
+
+            val clusterAfe = (if (isLiveConnected) live.averageFuelEconomyKmpl?.takeIf { it > 0 } else null)
+                ?: cachedSnapshot?.averageFuelEconomyKmpl?.takeIf { it > 0 }
+                ?: latestRide?.avgAfeKmpl?.toInt()?.takeIf { it > 0 }
+
+            val latestRideIfe = (if (isLiveConnected) live.instantFuelEconomyKmpl?.takeIf { it > 0 }?.toDouble() else null)
+                ?: latestRide?.avgIfeKmpl
+
+            val engineTempC = (if (isLiveConnected) live.engineTempC else null)
+                ?: cachedSnapshot?.engineTempC
+                ?: latestRide?.maxEngineTempC
+
+            val intakeAirTempC = (if (isLiveConnected) live.intakeAirTempC else null)
+                ?: cachedSnapshot?.intakeAirTempC
+                ?: latestRide?.maxIntakeTempC
+
+            val issCount = (if (isLiveConnected) live.issCount?.takeIf { it > 0 } else null)
+                ?: cachedSnapshot?.issCount?.takeIf { it > 0 }
+                ?: latestRide?.issStopCountDelta?.takeIf { it > 0 }
+                ?: if (isLiveConnected) live.issCount else cachedSnapshot?.issCount
+
+            val rideModeLabel = when {
+                isLiveConnected && (live.speedKph != null || live.engineRpm != null || live.odometerKm != null) ->
+                    if (live.isPowerMode) "PWR" else "ECO"
+                cachedSnapshot?.hasAnyMetric() == true ->
+                    if (cachedSnapshot.isPowerMode) "PWR" else "ECO"
+                latestRide != null && (latestRide.powerFrames > 0 || latestRide.ecoFrames > 0) ->
+                    if (latestRide.powerFrames >= latestRide.ecoFrames) "PWR" else "ECO"
+                else -> null
+            }
+
+            val (healthSeverity, healthHeadline) = when {
+                isLiveConnected && (
+                    live.vehicleDiagnosticsRaw != null ||
+                        live.vehicleState1 != null ||
+                        live.engineTempC != null ||
+                        batteryVoltage != null
+                    ) -> {
+                    val report = EngineHealthEvaluator.evaluate(
+                        maxEngineTempC = live.engineTempC,
+                        minBatteryV = batteryVoltage,
+                        milOn = live.milCheckEngineOn,
+                        milBlinkCodes = listOfNotNull(live.milBlinkCode?.takeIf { it > 0 }).toSet(),
+                        isgBlinkCodes = listOfNotNull(live.isgBlinkCode?.takeIf { it > 0 }).toSet(),
+                        fuelSensorFault = live.fuelSensorFailure,
+                        serviceDue = live.serviceReminderDue,
+                    )
+                    report.severity to report.headline
+                }
+                cachedSnapshot?.hasAnyMetric() == true -> {
+                    val report = EngineHealthEvaluator.evaluate(
+                        maxEngineTempC = cachedSnapshot.engineTempC,
+                        minBatteryV = cachedSnapshot.batteryVoltage,
+                        milOn = cachedSnapshot.milCheckEngineOn,
+                        milBlinkCodes = emptySet(),
+                        isgBlinkCodes = emptySet(),
+                        fuelSensorFault = cachedSnapshot.fuelSensorFailure,
+                        serviceDue = cachedSnapshot.serviceReminderDue,
+                    )
+                    report.severity to report.headline
+                }
+                latestRide != null -> latestRide.engineConditionSeverity to latestRide.engineConditionHeadline
+                else -> EngineHealthSeverity.OK to "Ready"
+            }
+
+            val latestSyncMs = if (isLiveConnected && live.lastFrameAtMs > 0L) {
+                live.lastFrameAtMs
+            } else {
+                listOfNotNull(
+                    cachedSnapshot?.updatedAtMs?.takeIf { it > 0L },
+                    latestRide?.endTimeMs?.takeIf { it > 0L },
+                    latestFuel?.timestampMs?.takeIf { it > 0L },
+                    chosenOdo?.timestampMs,
+                ).maxOrNull()
+            }
+
+            return HomeScooterStats(
+                isLive = isLiveConnected,
+                speedKph = if (isLiveConnected) live.speedKph else null,
+                engineRpm = if (isLiveConnected) live.engineRpm else null,
+                odometerKm = chosenOdo?.valueKm,
+                odometerSourceLabel = chosenOdo?.sourceLabel,
+                tripFKm = tripFKm,
+                fuelBars = fuelBars,
+                fuelReserve = fuelReserve,
+                batteryVoltage = batteryVoltage,
+                distanceToEmptyKm = dteKm,
+                clusterAfeKmpl = clusterAfe,
+                latestRideIfeKmpl = latestRideIfe,
+                engineTempC = engineTempC,
+                intakeAirTempC = intakeAirTempC,
+                issCount = issCount,
+                rideModeLabel = rideModeLabel,
+                healthSeverity = healthSeverity,
+                healthHeadline = healthHeadline,
+                lastUpdatedAtMs = latestSyncMs,
+                totalRides = rideHistory.size,
+                totalLoggedDistanceKm = rideHistory.sumOf { it.distanceKm },
+                totalEstimatedCostInr = rideHistory.sumOf { it.estimatedCostInr },
+                latestRide = latestRide,
+                latestFuel = latestFuel,
+                realMileageKmpl = fuelSummary.latestFullToFullKmpl ?: fuelSummary.averageFullToFullKmpl,
+            )
         }
     }
 }

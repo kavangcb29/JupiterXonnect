@@ -38,30 +38,66 @@ class JupiterProtocolTest {
         assertEquals(0x00, dndCleared[16].toInt() and 0x01)
     }
 
+    private fun expectedChecksum(frame: ByteArray): Int =
+        (255 - ((0..17).sumOf { frame[it].toInt() and 0xFF } % 256)) and 0xFF
+
     @Test
     fun `jupiter music packets 0x62 title, 0x63 artist, and 0x60 play-pause match TVS BleMusicDataSourceImpl`() {
-        val title = JupiterFrameBuilder.musicTitle0x62("Blinding Lights")
+        val title = JupiterFrameBuilder.musicTitle0x62("Blinding Lights Long")
         assertEquals(0x5B, title[0].toInt() and 0xFF)
         assertEquals(0x62, title[1].toInt() and 0xFF)
+        assertEquals("Blinding Lights ", title.copyOfRange(2, 18).toString(Charsets.UTF_8).trimEnd('\u0000'))
+        assertEquals(expectedChecksum(title), title[18].toInt() and 0xFF)
         assertEquals(0xFF, title[19].toInt() and 0xFF)
-        assertEquals("Blinding Lights", title.copyOfRange(2, 19).toString(Charsets.UTF_8).trimEnd('\u0000'))
 
         val artist = JupiterFrameBuilder.musicArtist0x63("The Weeknd")
         assertEquals(0x5B, artist[0].toInt() and 0xFF)
         assertEquals(0x63, artist[1].toInt() and 0xFF)
+        assertEquals("The Weeknd", artist.copyOfRange(2, 18).toString(Charsets.UTF_8).trimEnd('\u0000'))
+        assertEquals(expectedChecksum(artist), artist[18].toInt() and 0xFF)
         assertEquals(0xFF, artist[19].toInt() and 0xFF)
+
+        val album = JupiterFrameBuilder.mediaMeta(OutboundPacketId.MEDIA_ALBUM, "After Hours")
+        assertEquals(0x5B, album[0].toInt() and 0xFF)
+        assertEquals(0x61, album[1].toInt() and 0xFF)
+        assertEquals(expectedChecksum(album), album[18].toInt() and 0xFF)
+        assertEquals(0xFF, album[19].toInt() and 0xFF)
 
         val playing = JupiterFrameBuilder.playPauseState0x60(isPlaying = true, volumePercent = 72)
         assertEquals(0x5B, playing[0].toInt() and 0xFF)
         assertEquals(0x60, playing[1].toInt() and 0xFF)
-        assertEquals(0x00, playing[3].toInt() and 0xFF) // Play = 0
+        assertEquals(0x00, playing[3].toInt() and 0xFF) // Playing = 0
         assertEquals(72, playing[7].toInt() and 0xFF)
+        assertEquals(expectedChecksum(playing), playing[18].toInt() and 0xFF)
         assertEquals(0xFF, playing[19].toInt() and 0xFF)
 
         val paused = JupiterFrameBuilder.playPauseState0x60(isPlaying = false, volumePercent = 48)
-        assertEquals(0x01, paused[3].toInt() and 0xFF) // Pause = 1
+        assertEquals(0x01, paused[3].toInt() and 0xFF) // Paused = 1
         assertEquals(48, paused[7].toInt() and 0xFF)
+        assertEquals(expectedChecksum(paused), paused[18].toInt() and 0xFF)
         assertEquals(0xFF, paused[19].toInt() and 0xFF)
+
+        val stopped = JupiterFrameBuilder.playPauseState0x60(isPlaying = false, volumePercent = 48, isStopped = true)
+        assertEquals(0x04, stopped[3].toInt() and 0xFF) // Stop = 4
+        assertEquals(expectedChecksum(stopped), stopped[18].toInt() and 0xFF)
+        assertEquals(0xFF, stopped[19].toInt() and 0xFF)
+
+        val timed = JupiterFrameBuilder.playPauseState0x60(
+            isPlaying = true,
+            volumePercent = 65,
+            positionMs = 83_000L, // 1:23
+            durationMs = 245_000L, // 4:05
+            includeTrackProgress = true,
+        )
+        assertEquals(0x00, timed[3].toInt() and 0xFF)
+        assertEquals(0x01, timed[4].toInt() and 0xFF)
+        assertEquals(1, timed[5].toInt() and 0xFF)
+        assertEquals(23, timed[6].toInt() and 0xFF)
+        assertEquals(65, timed[7].toInt() and 0xFF)
+        assertEquals(4, timed[12].toInt() and 0xFF)
+        assertEquals(5, timed[13].toInt() and 0xFF)
+        assertEquals(expectedChecksum(timed), timed[18].toInt() and 0xFF)
+        assertEquals(0xFF, timed[19].toInt() and 0xFF)
     }
 
     @Test
@@ -94,7 +130,20 @@ class JupiterProtocolTest {
         assertEquals(0x00, frame[4].toInt() and 0xFF)
         assertEquals(14, frame[5].toInt() and 0xFF)
         assertEquals(ManeuverResolver.LEFT, frame[9].toInt() and 0xFF)
+        assertEquals(0x01, frame[11].toInt() and 0xFF)
         assertEquals(0xFF, frame[19].toInt() and 0xFF)
+
+        val cleared = JupiterFrameBuilder.navControl0x5A4E(
+            distanceToTurnMeters = 550,
+            etaMinutes = 0,
+            remainingTripMeters = 0,
+            pictogramId = ManeuverResolver.STRAIGHT,
+            active = false,
+        )
+        assertEquals(0x00, cleared[6].toInt() and 0xFF)
+        assertEquals(0x00, cleared[7].toInt() and 0xFF)
+        assertEquals(0x00, cleared[8].toInt() and 0xFF)
+        assertEquals(0x00, cleared[11].toInt() and 0xFF)
     }
 
     @Test
@@ -106,6 +155,10 @@ class JupiterProtocolTest {
         val truncated = JupiterTextSanitizer.sanitize("Blinding Lights - The Weeknd", maxBytes = 17)
         assertEquals("Blinding Lights T", truncated)
         assertTrue(truncated.toByteArray(Charsets.UTF_8).size <= 17)
+
+        val emDashAndAccents = JupiterTextSanitizer.sanitize("Don\u2019t Start \u2014 Beyonc\u00E9!", maxBytes = 32)
+        assertEquals("Dont Start Beyonce", emDashAndAccents)
+        assertFalse(emDashAndAccents.contains('X'))
     }
 
     @Test
@@ -251,5 +304,72 @@ class JupiterProtocolTest {
         assertEquals(58, u19.state.instantFuelEconomyKmpl)
         assertEquals(165, u19.state.distanceToEmptyKm)
         assertEquals(4, u19.state.issCount)
+    }
+
+    @Test
+    fun `keepalive 0x4A encodes configurable overspeed limit at byte 3`() {
+        val frame = JupiterFrameBuilder.keepalive0x4A(overspeedLimitKph = 65)
+        assertEquals(65, frame[3].toInt() and 0xFF)
+    }
+
+    @Test
+    fun `calibration 0x5B 0x73 follow-me headlamp produces exact U566 frames and checksums`() {
+        val cases = listOf(
+            10 to Triple(0x27, 0x10, 0xAB),
+            20 to Triple(0x4E, 0x20, 0x74),
+            30 to Triple(0x75, 0x30, 0x3D),
+        )
+        cases.forEach { (sec, expected) ->
+            val f = JupiterFrameBuilder.followMeHeadlamp0x73(sec)
+            assertEquals(20, f.size)
+            assertEquals(0x5B, f[0].toInt() and 0xFF)
+            assertEquals(0x73, f[1].toInt() and 0xFF)
+            assertEquals(0x0A, f[2].toInt() and 0xFF)
+            assertEquals(0x12, f[3].toInt() and 0xFF)
+            assertEquals(0x02, f[4].toInt() and 0xFF)
+            assertEquals(0x00, f[5].toInt() and 0xFF)
+            assertEquals(0x00, f[6].toInt() and 0xFF)
+            assertEquals(expected.first, f[7].toInt() and 0xFF)
+            assertEquals(expected.second, f[8].toInt() and 0xFF)
+            assertEquals(expected.third, f[9].toInt() and 0xFF)
+            assertEquals(0xFF, f[19].toInt() and 0xFF)
+        }
+    }
+
+    @Test
+    fun `calibration read and generic write 0x5B 0x73 encode id, data, checksum, and decode 0x5A 0x37`() {
+        val read = JupiterFrameBuilder.calibrationRead0x73(JupiterFrameBuilder.CALIBRATION_ID_ISS_WAIT)
+        assertEquals(0x5B, read[0].toInt() and 0xFF)
+        assertEquals(0x73, read[1].toInt() and 0xFF)
+        assertEquals(0x05, read[2].toInt() and 0xFF)
+        assertEquals(9, read[3].toInt() and 0xFF)
+        assertEquals(0xFF, read[19].toInt() and 0xFF)
+
+        val tslWrite = JupiterFrameBuilder.calibrationUpdate0x73(
+            calibrationId = JupiterFrameBuilder.CALIBRATION_ID_TSL_AUTO_CANCEL,
+            value = 1,
+        )
+        assertEquals(0x0A, tslWrite[2].toInt() and 0xFF)
+        assertEquals(23, tslWrite[3].toInt() and 0xFF)
+        assertEquals(1, tslWrite[4].toInt() and 0xFF)
+        assertEquals(1, tslWrite[8].toInt() and 0xFF)
+        assertEquals((-(0x0A + 23 + 1 + 1)) and 0xFF, tslWrite[9].toInt() and 0xFF)
+
+        val reply = ByteArray(20)
+        reply[0] = 0x5A
+        reply[1] = 0x37
+        reply[2] = 0x05
+        reply[3] = 0x12
+        reply[4] = 0x02
+        reply[7] = 0x4E
+        reply[8] = 0x20 // 20000 ms
+        reply[9] = 0x79
+        reply[19] = 0xFF.toByte()
+        val decoded = JupiterTelemetryDecoder.decode(reply, JupiterTelemetryState())
+        assertTrue(decoded is InboundEvent.CalibrationResponse)
+        val cal = decoded as InboundEvent.CalibrationResponse
+        assertEquals(5, cal.command)
+        assertEquals(18, cal.calibrationId)
+        assertEquals(20_000, cal.valueBe16)
     }
 }

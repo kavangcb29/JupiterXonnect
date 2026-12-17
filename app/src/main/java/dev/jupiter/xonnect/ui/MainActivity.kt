@@ -7,17 +7,20 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,47 +38,73 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.AddAPhoto
-import androidx.compose.material.icons.filled.Bluetooth
-import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.ForkLeft
+import androidx.compose.material.icons.filled.ForkRight
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocalGasStation
+import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RampLeft
+import androidx.compose.material.icons.filled.RampRight
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RoundaboutLeft
+import androidx.compose.material.icons.filled.RoundaboutRight
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Straight
 import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.TurnLeft
+import androidx.compose.material.icons.filled.TurnRight
+import androidx.compose.material.icons.filled.TurnSharpLeft
+import androidx.compose.material.icons.filled.TurnSharpRight
+import androidx.compose.material.icons.filled.TurnSlightLeft
+import androidx.compose.material.icons.filled.TurnSlightRight
+import androidx.compose.material.icons.filled.UTurnLeft
+import androidx.compose.material.icons.filled.UTurnRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -87,6 +116,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,46 +126,58 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.jupiter.xonnect.bridges.CallPhase
+import dev.jupiter.xonnect.ble.ScooterButtonMode
 import dev.jupiter.xonnect.bridges.RideNotificationListener
 import dev.jupiter.xonnect.bridges.RideSnapshotExporter
+import dev.jupiter.xonnect.calls.CallPhase
+import dev.jupiter.xonnect.calls.IncomingCallInfo
 import dev.jupiter.xonnect.data.EngineHealthSeverity
 import dev.jupiter.xonnect.data.FuelFillEntry
 import dev.jupiter.xonnect.data.FuelioSyncManager
+import dev.jupiter.xonnect.data.HomeScooterStats
 import dev.jupiter.xonnect.data.RideRecord
+import dev.jupiter.xonnect.protocol.ClusterMediaCommand
 import dev.jupiter.xonnect.protocol.JupiterTextSanitizer
 import dev.jupiter.xonnect.protocol.ManeuverResolver
 import dev.jupiter.xonnect.service.RideForegroundService
 import dev.jupiter.xonnect.state.AppUiState
 import dev.jupiter.xonnect.state.ConnectionState
 import dev.jupiter.xonnect.state.RideStateStore
+import dev.jupiter.xonnect.voice.VoiceAssistantTarget
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.roundToInt
 
 private val AppColors = darkColorScheme(
-    primary = Color(0xFF38BDF8),
-    secondary = Color(0xFF34D399),
-    tertiary = Color(0xFFF59E0B),
-    background = Color(0xFF0B1220),
-    surface = Color(0xFF131D31),
-    surfaceVariant = Color(0xFF1C2942),
-    onBackground = Color(0xFFF1F5F9),
-    onSurface = Color(0xFFF1F5F9),
+    primary = CockpitPalette.CyanPrimary,
+    onPrimary = Color(0xFF001E2C),
+    primaryContainer = CockpitPalette.CyanContainer,
+    secondary = CockpitPalette.Emerald,
+    onSecondary = Color(0xFF002114),
+    secondaryContainer = CockpitPalette.EmeraldContainer,
+    tertiary = CockpitPalette.Amber,
+    background = CockpitPalette.OledBlack,
+    surface = CockpitPalette.CardSurface,
+    surfaceVariant = CockpitPalette.TileSurface,
+    onBackground = CockpitPalette.TextPrimary,
+    onSurface = CockpitPalette.TextPrimary,
 )
 
 class MainActivity : ComponentActivity() {
@@ -149,12 +191,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        tryAutoConnectOnOpen()
+    }
+
     override fun onResume() {
         super.onResume()
         RideStateStore.refreshSystemReadiness(
             context = this,
             notificationAccessEnabled = RideNotificationListener.isAccessEnabled(this),
         )
+    }
+
+    override fun onStop() {
+        super.onStop()
+        RideStateStore.setManualDisconnectSuppress(false)
+    }
+
+    private fun tryAutoConnectOnOpen() {
+        val hasBlePerms = ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) ==
+            PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasBlePerms || RideStateStore.isManualDisconnectSuppressed()) return
+        val cur = RideStateStore.state.value
+        if (cur.settings.savedAddress.isBlank()) return
+        if (cur.connectionState == ConnectionState.DISCONNECTED ||
+            cur.connectionState == ConnectionState.RECONNECTING
+        ) {
+            RideForegroundService.sendAction(this, RideForegroundService.ACTION_CONNECT_NOW)
+        }
     }
 }
 
@@ -164,6 +231,7 @@ fun JupiterXonnectApp() {
     val context = LocalContext.current
     val state by RideStateStore.state.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableIntStateOf(0) }
+    var showBleLogsSubpage by remember { mutableStateOf(false) }
 
     val requiredPermissions = remember {
         buildList {
@@ -186,9 +254,18 @@ fun JupiterXonnectApp() {
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        permissionsGranted = requiredPermissions.all { result[it] == true ||
-            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
+        permissionsGranted = requiredPermissions.all {
+            result[it] == true || ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
         RideStateStore.refreshSystemReadiness(context, RideNotificationListener.isAccessEnabled(context))
+        if (permissionsGranted && !RideStateStore.isManualDisconnectSuppressed()) {
+            val cur = RideStateStore.state.value
+            if (cur.settings.savedAddress.isNotBlank() &&
+                (cur.connectionState == ConnectionState.DISCONNECTED || cur.connectionState == ConnectionState.RECONNECTING)
+            ) {
+                RideForegroundService.sendAction(context, RideForegroundService.ACTION_CONNECT_NOW)
+            }
+        }
     }
 
     val callPermissions = remember {
@@ -210,6 +287,14 @@ fun JupiterXonnectApp() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         RideStateStore.refreshSystemReadiness(context, RideNotificationListener.isAccessEnabled(context))
+        if (permissionsGranted && !RideStateStore.isManualDisconnectSuppressed()) {
+            val cur = RideStateStore.state.value
+            if (cur.settings.savedAddress.isNotBlank() &&
+                (cur.connectionState == ConnectionState.DISCONNECTED || cur.connectionState == ConnectionState.RECONNECTING)
+            ) {
+                RideForegroundService.sendAction(context, RideForegroundService.ACTION_CONNECT_NOW)
+            }
+        }
     }
 
     var showFuelDialog by remember { mutableStateOf(false) }
@@ -220,118 +305,175 @@ fun JupiterXonnectApp() {
         }
     }
 
+    BackHandler(enabled = selectedTab == 4 && showBleLogsSubpage) {
+        showBleLogsSubpage = false
+    }
+
     Scaffold(
+        containerColor = CockpitPalette.OledBlack,
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("JupiterXonnect", fontWeight = FontWeight.Bold)
-                        Text(
-                            text = state.statusNote,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = statusColor(state.connectionState),
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF0E1726),
-                ),
-                actions = {
-                    val isReconnecting = state.connectionState == ConnectionState.RECONNECTING
-                    val isConn = state.connectionState == ConnectionState.CONNECTED ||
-                        state.connectionState == ConnectionState.CONNECTING ||
-                        isReconnecting
-                    if (isReconnecting) {
-                        Button(
-                            onClick = {
-                                if (!permissionsGranted) {
-                                    permissionLauncher.launch(requiredPermissions)
-                                } else {
-                                    RideForegroundService.sendAction(context, RideForegroundService.ACTION_CONNECT_NOW)
-                                }
-                            },
-                            modifier = Modifier.padding(end = 6.dp),
+            Column(modifier = Modifier.background(CockpitPalette.OledBlack)) {
+                TopAppBar(
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Connect Now")
+                            Text("JupiterXonnect", fontWeight = FontWeight.Bold, maxLines = 1)
+                            val pillText = when (state.connectionState) {
+                                ConnectionState.CONNECTED -> state.linkRssi?.let { "$it dBm • Live" } ?: "Live"
+                                ConnectionState.CONNECTING -> "Connecting"
+                                ConnectionState.RECONNECTING -> "Reconnecting"
+                                ConnectionState.SCANNING -> "Scanning"
+                                ConnectionState.DISCONNECTED -> "Offline"
+                            }
+                            val pillColor = statusColor(state.connectionState)
+                            StatusPillBadge(
+                                text = pillText,
+                                accentColor = pillColor,
+                                containerColor = pillColor.copy(alpha = 0.14f),
+                                showDot = true,
+                            )
                         }
-                    }
-                    if (isConn) {
-                        OutlinedButton(
-                            onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_DISCONNECT) },
-                            modifier = Modifier.padding(end = 8.dp),
-                        ) {
-                            Text(if (isReconnecting) "Stop" else "Disconnect")
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = CockpitPalette.OledBlack),
+                    actions = {
+                        val isReconnecting = state.connectionState == ConnectionState.RECONNECTING
+                        val isConn = state.connectionState == ConnectionState.CONNECTED ||
+                            state.connectionState == ConnectionState.CONNECTING ||
+                            isReconnecting
+                        if (isReconnecting) {
+                            Button(
+                                onClick = {
+                                    if (!permissionsGranted) {
+                                        permissionLauncher.launch(requiredPermissions)
+                                    } else {
+                                        RideForegroundService.sendAction(context, RideForegroundService.ACTION_CONNECT_NOW)
+                                    }
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(end = 6.dp),
+                            ) {
+                                Text("Connect Now", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
-                    } else if (state.settings.savedAddress.isNotBlank()) {
-                        Button(
-                            onClick = {
-                                if (!permissionsGranted) {
-                                    permissionLauncher.launch(requiredPermissions)
-                                } else {
-                                    RideForegroundService.sendAction(
-                                        context,
-                                        RideForegroundService.ACTION_CONNECT,
-                                        state.settings.savedAddress,
-                                        state.settings.savedName,
-                                    )
-                                }
-                            },
-                            modifier = Modifier.padding(end = 8.dp),
-                        ) {
-                            Text("Reconnect")
+                        if (isConn) {
+                            OutlinedButton(
+                                onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_DISCONNECT) },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(end = 8.dp),
+                            ) {
+                                Text(if (isReconnecting) "Stop" else "Disconnect", style = MaterialTheme.typography.labelSmall)
+                            }
+                        } else if (state.settings.savedAddress.isNotBlank()) {
+                            Button(
+                                onClick = {
+                                    if (!permissionsGranted) {
+                                        permissionLauncher.launch(requiredPermissions)
+                                    } else {
+                                        RideForegroundService.sendAction(
+                                            context,
+                                            RideForegroundService.ACTION_CONNECT,
+                                            state.settings.savedAddress,
+                                            state.settings.savedName,
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(end = 8.dp),
+                            ) {
+                                Text("Reconnect", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+                HorizontalDivider(color = CockpitPalette.BorderSubtle)
+            }
         },
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFF0E1726)) {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Speed, contentDescription = null) },
-                    label = { Text("Ride") },
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.Timeline, contentDescription = null) },
-                    label = { Text("Trips") },
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.Build, contentDescription = null) },
-                    label = { Text("ECU") },
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.Bluetooth, contentDescription = null) },
-                    label = { Text("Connect") },
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 4,
-                    onClick = { selectedTab = 4 },
-                    icon = { Icon(Icons.AutoMirrored.Filled.ListAlt, contentDescription = null) },
-                    label = { Text("Controls") },
-                )
+            Column(modifier = Modifier.background(CockpitPalette.NavSurface)) {
+                HorizontalDivider(color = CockpitPalette.BorderSubtle)
+                NavigationBar(containerColor = CockpitPalette.NavSurface) {
+                    val navColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = CockpitPalette.CyanPrimary,
+                        selectedTextColor = CockpitPalette.CyanPrimary,
+                        indicatorColor = CockpitPalette.CyanContainer,
+                        unselectedIconColor = CockpitPalette.TextMuted,
+                        unselectedTextColor = CockpitPalette.TextMuted,
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                        label = { Text("Home", maxLines = 1) },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        icon = { Icon(Icons.AutoMirrored.Filled.ListAlt, contentDescription = null) },
+                        label = { Text("Trips", maxLines = 1) },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Default.Timeline, contentDescription = null) },
+                        label = { Text("Analytics", maxLines = 1) },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        icon = { Icon(Icons.Default.Build, contentDescription = null) },
+                        label = { Text("ECU", maxLines = 1) },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 4,
+                        onClick = {
+                            if (selectedTab == 4) showBleLogsSubpage = false
+                            selectedTab = 4
+                        },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { Text("Settings", maxLines = 1) },
+                        colors = navColors,
+                    )
+                }
             }
         },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (selectedTab) {
-                0 -> RideDashboardTab(state = state, onOpenFuelLog = { showFuelDialog = true })
-                1 -> TripsAndFuelTab(state = state, onOpenFuelLog = { showFuelDialog = true })
-                2 -> EcuDiagnosticsTab(state)
-                3 -> ConnectAndPermissionsTab(
+                0 -> HomeDashboardTab(
                     state = state,
                     permissionsGranted = permissionsGranted,
+                    onOpenFuelLog = { showFuelDialog = true },
+                    onOpenTrips = { selectedTab = 1 },
+                    onOpenAnalytics = { selectedTab = 2 },
+                    onOpenSettings = {
+                        showBleLogsSubpage = false
+                        selectedTab = 4
+                    },
+                )
+                1 -> TripsAndFuelTab(
+                    state = state,
+                    onOpenFuelLog = { showFuelDialog = true },
+                )
+                2 -> AnalyticsTab(state = state)
+                3 -> EcuDiagnosticsTab(state = state)
+                4 -> SettingsTab(
+                    state = state,
+                    permissionsGranted = permissionsGranted,
+                    showBleLogsSubpage = showBleLogsSubpage,
+                    onShowBleLogsSubpage = { showBleLogsSubpage = it },
                     onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
                     onRequestCallPermissions = { callPermissionLauncher.launch(callPermissions) },
                     onRequestSmsPermission = { smsPermissionLauncher.launch(arrayOf(Manifest.permission.SEND_SMS)) },
                 )
-                4 -> ControlsAndLogsTab(state)
             }
         }
         if (showFuelDialog) {
@@ -344,333 +486,1145 @@ fun JupiterXonnectApp() {
 }
 
 @Composable
-private fun RideDashboardTab(
+private fun HomeDashboardTab(
     state: AppUiState,
+    permissionsGranted: Boolean,
     onOpenFuelLog: () -> Unit,
+    onOpenTrips: () -> Unit,
+    onOpenAnalytics: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
-    val t = state.telemetry
+    var latestRideGraphTarget by remember { mutableStateOf<RideRecord?>(null) }
+    val homeStats = remember(
+        state.telemetry,
+        state.connectionState,
+        state.lastTelemetrySnapshot,
+        state.rideHistory,
+        state.fuelLogs,
+        state.fuelSummary,
+    ) {
+        HomeScooterStats.resolve(
+            live = state.telemetry,
+            isLiveConnected = state.connectionState == ConnectionState.CONNECTED,
+            cachedSnapshot = state.lastTelemetrySnapshot,
+            rideHistory = state.rideHistory,
+            fuelLogs = state.fuelLogs,
+            fuelSummary = state.fuelSummary,
+        )
+    }
+    val call = state.incomingCall
+    val nav = state.activeNav
+    val music = state.nowPlaying
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (state.connectionState == ConnectionState.RECONNECTING) {
+        if (!permissionsGranted || !state.notificationAccessEnabled) {
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2110))) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Reconnect Backoff Active", fontWeight = FontWeight.SemiBold, color = Color(0xFFFBBF24))
-                        Text(
-                            text = state.statusNote,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFFDE68A),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = {
-                                RideForegroundService.sendAction(context, RideForegroundService.ACTION_CONNECT_NOW)
-                            }) {
-                                Text("Connect Now")
-                            }
-                            OutlinedButton(onClick = {
-                                RideForegroundService.sendAction(context, RideForegroundService.ACTION_DISCONNECT)
-                            }) {
-                                Text("Cancel")
-                            }
+                CockpitCard(
+                    modifier = Modifier.clickable { onOpenSettings() },
+                    containerColor = CockpitPalette.AmberContainer,
+                    borderColor = CockpitPalette.Amber.copy(alpha = 0.6f),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Setup Incomplete for Live Bridge",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CockpitPalette.Amber,
+                            )
+                            Text(
+                                text = if (!permissionsGranted) {
+                                    "Grant Bluetooth permissions in Settings to connect."
+                                } else {
+                                    "Enable Notification Access in Settings for Maps & Music mirroring."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFFDE68A),
+                            )
                         }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = CockpitPalette.Amber)
                     }
                 }
+            }
+        }
+
+        if (state.connectionState == ConnectionState.RECONNECTING) {
+            item {
+                CockpitCard(
+                    containerColor = Color(0xFF241A08),
+                    borderColor = CockpitPalette.Amber.copy(alpha = 0.6f),
+                ) {
+                    Text("Reconnect Backoff Active", fontWeight = FontWeight.SemiBold, color = CockpitPalette.Amber)
+                    Text(state.statusNote, style = MaterialTheme.typography.bodySmall, color = Color(0xFFFDE68A))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_CONNECT_NOW) },
+                            shape = RoundedCornerShape(999.dp),
+                        ) { Text("Connect Now") }
+                        OutlinedButton(
+                            onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_DISCONNECT) },
+                            shape = RoundedCornerShape(999.dp),
+                        ) { Text("Cancel") }
+                    }
+                }
+            }
+        }
+
+        // Urgent Active/Ringing Call Banner at top with Caller Photo, Contact Name, Number & Controls
+        if (call.phase != CallPhase.IDLE) {
+            item {
+                ActiveCallBannerCard(call = call, context = context)
             }
         }
 
         state.detectedRefuelJump?.let { (beforeBars, afterBars) ->
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172B24))) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.LocalGasStation, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                            Spacer(Modifier.width(8.dp))
+                CockpitCard(
+                    containerColor = CockpitPalette.AmberContainer,
+                    borderColor = CockpitPalette.Amber.copy(alpha = 0.65f),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.LocalGasStation, contentDescription = null, tint = CockpitPalette.Amber)
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Refuel Detected ($beforeBars -> $afterBars bars)", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Log this fill-up to compute exact full-to-full km/L and Rs/km.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFDE68A),
+                            )
                         }
-                        Text(
-                            text = "Log this fill-up to compute exact full-to-full km/L and Rs/km across every ride.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFCBD5E1),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onOpenFuelLog) { Text("Log Fill-Up") }
-                            OutlinedButton(onClick = { RideStateStore.setDetectedRefuelJump(null) }) { Text("Dismiss") }
-                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onOpenFuelLog, shape = RoundedCornerShape(999.dp)) { Text("Log Fill-Up") }
+                        OutlinedButton(
+                            onClick = { RideStateStore.setDetectedRefuelJump(null) },
+                            shape = RoundedCornerShape(999.dp),
+                        ) { Text("Dismiss") }
                     }
                 }
             }
         }
 
+        // 1. Hero Digital Instrument Cluster Card (Odometer preserved + OLED speed/RPM/Fuel/Battery polish)
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier.size(10.dp).clip(CircleShape)
-                                .background(statusColor(state.connectionState))
-                        )
+            CockpitCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(statusColor(state.connectionState)))
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = state.connectedName ?: state.settings.savedName.ifBlank { "2025 Jupiter 125 (U566)" },
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        MetricTile("Speed", t.speedKph?.let { "$it km/h" } ?: "—")
-                        MetricTile("RPM", t.engineRpm?.toString() ?: "—")
-                        MetricTile("Fuel", t.fuelBars?.let { "$it/6" + if (t.fuelReserve) " RES" else "" } ?: "—")
-                        MetricTile("Battery", t.batteryVoltage?.let { "%.1fV".format(it) } ?: "—")
+                    Spacer(Modifier.width(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        homeStats.rideModeLabel?.let { mode ->
+                            val mc = if (mode == "PWR") CockpitPalette.Amber else CockpitPalette.Emerald
+                            val mb = if (mode == "PWR") CockpitPalette.AmberContainer else CockpitPalette.EmeraldContainer
+                            StatusPillBadge(mode, mc, mb)
+                        }
+                        if (state.telemetry.issActive) {
+                            StatusPillBadge("iSS STOP", CockpitPalette.CyanPrimary, CockpitPalette.CyanContainer)
+                        }
+                        val liveColor = if (homeStats.isLive) CockpitPalette.Emerald else CockpitPalette.CyanPrimary
+                        val liveBg = if (homeStats.isLive) CockpitPalette.EmeraldContainer else CockpitPalette.CyanContainer
+                        StatusPillBadge(if (homeStats.isLive) "LIVE" else "LAST SYNC", liveColor, liveBg)
                     }
-                    HorizontalDivider(color = Color(0xFF23324D))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        MetricTile("Odometer", t.odometerKm?.let { "%.1f km".format(it) } ?: "—")
-                        MetricTile("Trip F", t.tripFKm?.let { "%.1f km".format(it) } ?: "—")
-                        MetricTile("DTE", t.distanceToEmptyKm?.let { "$it km" } ?: "—")
-                        MetricTile("AFE", t.averageFuelEconomyKmpl?.let { "$it km/L" } ?: "—")
+                }
+
+                // Prominent Odometer & Health Banner (kept intact & always retains latest Odo even offline)
+                Surface(
+                    color = CockpitPalette.TileSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("ODOMETER", style = MaterialTheme.typography.labelSmall, color = CockpitPalette.TextMuted)
+                            Text(
+                                text = homeStats.odometerKm?.let { "%.1f km".format(Locale.US, it) } ?: "—",
+                                style = tabularMonoStyle(MaterialTheme.typography.headlineSmall, CockpitPalette.TextPrimary, FontWeight.Bold),
+                            )
+                            val sub = buildList {
+                                homeStats.odometerSourceLabel?.let { add(it) }
+                                homeStats.lastUpdatedAtMs?.let { add(formatHomeTimestamp(it)) }
+                            }.joinToString(" • ")
+                            if (sub.isNotBlank()) {
+                                Text(sub, style = MaterialTheme.typography.labelSmall, color = CockpitPalette.TextMuted)
+                            }
+                        }
+                        EngineHealthBadge(homeStats.healthSeverity, homeStats.healthHeadline)
+                    }
+                }
+
+                // Speed & 10-Segment RPM Cluster Well
+                Surface(
+                    color = CockpitPalette.WellSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                Text(
+                                    text = homeStats.speedKph?.toString() ?: "—",
+                                    fontSize = 36.sp,
+                                    style = tabularMonoStyle(MaterialTheme.typography.displaySmall, CockpitPalette.TextPrimary, FontWeight.Bold),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "km/h",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CockpitPalette.CyanPrimary,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("ENGINE RPM", style = MaterialTheme.typography.labelSmall, color = CockpitPalette.TextMuted)
+                                Text(
+                                    text = homeStats.engineRpm?.let { "$it RPM" } ?: "—",
+                                    style = tabularMonoStyle(MaterialTheme.typography.titleMedium, CockpitPalette.CyanPrimary, FontWeight.Bold),
+                                )
+                            }
+                        }
+                        SegmentedRpmBar(homeStats.engineRpm)
+                    }
+                }
+
+                // Fuel Gauge + Battery Voltage Split Strip
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        color = CockpitPalette.TileSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+                        modifier = Modifier.weight(1.4f),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("FUEL", style = MaterialTheme.typography.labelSmall, color = CockpitPalette.TextMuted)
+                                Text(
+                                    text = buildString {
+                                        append(homeStats.fuelBars?.let { "$it/6" } ?: "—")
+                                        if (homeStats.fuelReserve) append(" RES")
+                                        homeStats.distanceToEmptyKm?.let { append(" • DTE ${it}km") }
+                                    },
+                                    style = tabularMonoStyle(MaterialTheme.typography.labelSmall),
+                                )
+                            }
+                            SegmentedFuelBar(homeStats.fuelBars, homeStats.fuelReserve, maxBars = 6)
+                        }
+                    }
+
+                    Surface(
+                        color = CockpitPalette.TileSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
+                                Text("BATTERY", style = MaterialTheme.typography.labelSmall, color = CockpitPalette.TextMuted)
+                                Text(
+                                    text = homeStats.batteryVoltage?.let { "%.1f V".format(Locale.US, it) } ?: "—",
+                                    style = tabularMonoStyle(
+                                        MaterialTheme.typography.labelLarge,
+                                        if ((homeStats.batteryVoltage ?: 12.6) >= 12.2) CockpitPalette.Emerald else CockpitPalette.Amber,
+                                        FontWeight.Bold,
+                                    ),
+                                )
+                            }
+                            Icon(
+                                Icons.Default.BatteryChargingFull,
+                                contentDescription = null,
+                                tint = CockpitPalette.Emerald,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CockpitMetricTile(
+                        label = "Trip F",
+                        value = homeStats.tripFKm?.let { "%.1f km".format(Locale.US, it) } ?: "—",
+                        modifier = Modifier.weight(1f),
+                    )
+                    CockpitMetricTile(
+                        label = "Trip IFE",
+                        value = homeStats.latestRideIfeKmpl?.let { "%.1f km/L".format(Locale.US, it) } ?: "—",
+                        modifier = Modifier.weight(1f),
+                        valueColor = CockpitPalette.Emerald,
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CockpitMetricTile(
+                        label = "Cluster AFE",
+                        value = homeStats.clusterAfeKmpl?.let { "$it km/L" } ?: "—",
+                        modifier = Modifier.weight(1f),
+                    )
+                    CockpitMetricTile(
+                        label = "Engine Temp",
+                        value = homeStats.engineTempC?.let { "$it°C" } ?: "—",
+                        modifier = Modifier.weight(1f),
+                        valueColor = if ((homeStats.engineTempC ?: 0) >= 115) CockpitPalette.Amber else CockpitPalette.TextPrimary,
+                    )
+                }
+
+                if (homeStats.intakeAirTempC != null || homeStats.issCount != null || (state.activeRideSummary?.issStopCountDelta ?: 0) > 0) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CockpitMetricTile(
+                            label = "Intake Temp",
+                            value = homeStats.intakeAirTempC?.let { "$it°C" } ?: "—",
+                            modifier = Modifier.weight(1f),
+                        )
+                        CockpitMetricTile(
+                            label = "iSS Stops",
+                            value = (state.activeRideSummary?.issStopCountDelta?.takeIf { it > 0 } ?: homeStats.issCount)?.let { "$it stops" } ?: "—",
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
         }
 
+        // 1b. Quick Actions Strip (Find Scooter, Fill-Up, ECU Card, Analytics)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val findActive = state.settings.findMyScooter
+                FilterChip(
+                    selected = findActive,
+                    onClick = {
+                        RideStateStore.updateSettings(context) { it.copy(findMyScooter = !findActive) }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.NotificationsActive,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = if (findActive) CockpitPalette.Amber else CockpitPalette.CyanPrimary,
+                        )
+                    },
+                    label = { Text(if (findActive) "Buzzing..." else "Find Scooter", style = MaterialTheme.typography.labelSmall) },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenFuelLog,
+                    leadingIcon = {
+                        Icon(Icons.Default.LocalGasStation, contentDescription = null, modifier = Modifier.size(16.dp), tint = CockpitPalette.Emerald)
+                    },
+                    label = { Text("+ Fill-Up", style = MaterialTheme.typography.labelSmall) },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        val scooterName = state.connectedName ?: state.settings.savedName.ifBlank { "2025 Jupiter 125" }
+                        RideSnapshotExporter.saveSnapshot(context, state.telemetry, scooterName)?.let {
+                            RideSnapshotExporter.shareSnapshot(context, it.second)
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp), tint = CockpitPalette.CyanPrimary)
+                    },
+                    label = { Text("ECU Card", style = MaterialTheme.typography.labelSmall) },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenTrips,
+                    leadingIcon = {
+                        Icon(Icons.AutoMirrored.Filled.ListAlt, contentDescription = null, modifier = Modifier.size(16.dp), tint = CockpitPalette.TextMuted)
+                    },
+                    label = { Text("Trips (${homeStats.totalRides})", style = MaterialTheme.typography.labelSmall) },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenAnalytics,
+                    leadingIcon = {
+                        Icon(Icons.Default.Timeline, contentDescription = null, modifier = Modifier.size(16.dp), tint = CockpitPalette.TextMuted)
+                    },
+                    label = { Text("Analytics", style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+        }
+
+        // 2. Active Ride Telemetry OR Scooter Stats & Latest Ride Card
         state.activeRideSummary?.let { ride ->
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CockpitCard(borderColor = CockpitPalette.CyanPrimary.copy(alpha = 0.5f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Active Ride Telemetry & Cost", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        EngineHealthBadge(ride.engineConditionSeverity, ride.engineConditionHeadline)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CockpitMetricTile("Distance", "%.2f km".format(Locale.US, ride.distanceKm), Modifier.weight(1f), CockpitPalette.CyanPrimary)
+                        CockpitMetricTile("Est. Cost", "Rs %.2f".format(Locale.US, ride.estimatedCostInr), Modifier.weight(1f))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CockpitMetricTile("Max Throttle", "%.1f%%".format(Locale.US, ride.maxThrottlePct), Modifier.weight(1f), CockpitPalette.Amber)
+                        CockpitMetricTile("Engine Temp", "${ride.maxEngineTempC ?: "—"}°C", Modifier.weight(1f))
+                    }
+                    Text(
+                        text = "Saving to history (${ride.sampleCount} samples • ${"%.1f".format(Locale.US, ride.fuelEfficiencyKmplUsed)} km/L @ Rs ${"%.2f".format(Locale.US, ride.fuelPricePerLiter)}/L)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CockpitPalette.TextMuted,
+                    )
+                }
+            }
+        }
+
+        if (homeStats.totalRides > 0 || homeStats.latestFuel != null) {
+            item {
+                CockpitCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Timeline, contentDescription = null, tint = CockpitPalette.CyanPrimary)
+                            Text("Scooter Stats & Latest Ride", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                        StatusPillBadge("${homeStats.totalRides} rides", CockpitPalette.CyanPrimary, CockpitPalette.CyanContainer)
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CockpitMetricTile("Logged Distance", "%.1f km".format(Locale.US, homeStats.totalLoggedDistanceKm), Modifier.weight(1f), CockpitPalette.CyanPrimary)
+                        CockpitMetricTile("Est. Fuel Spend", "Rs %.2f".format(Locale.US, homeStats.totalEstimatedCostInr), Modifier.weight(1f))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CockpitMetricTile(
+                            "Tank Avg Mileage",
+                            homeStats.realMileageKmpl?.let { "%.1f km/L".format(Locale.US, it) } ?: "—",
+                            Modifier.weight(1f),
+                            CockpitPalette.Emerald,
+                        )
+                        CockpitMetricTile(
+                            "Last Fill-Up",
+                            homeStats.latestFuel?.let { "%.2f L".format(Locale.US, it.liters) } ?: "—",
+                            Modifier.weight(1f),
+                        )
+                    }
+
+                    val lastRide = homeStats.latestRide
+                    if (lastRide != null && state.activeRideSummary == null) {
+                        HorizontalDivider(color = CockpitPalette.BorderSubtle)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Active Ride Telemetry & Cost", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            EngineHealthBadge(ride.engineConditionSeverity, ride.engineConditionHeadline)
+                            Text(
+                                text = "Latest Ride: ${lastRide.title}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CockpitPalette.CyanPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            )
+                            if (lastRide.csvLogPath.isNotBlank() || lastRide.sampleCount > 0) {
+                                OutlinedButton(
+                                    onClick = { latestRideGraphTarget = lastRide },
+                                    shape = RoundedCornerShape(999.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(28.dp),
+                                ) {
+                                    Icon(Icons.Default.Timeline, contentDescription = null, modifier = Modifier.size(13.dp), tint = CockpitPalette.CyanPrimary)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Graphs", style = MaterialTheme.typography.labelSmall, color = CockpitPalette.CyanPrimary)
+                                }
+                            }
+                        }
+                        val mileageDisplay = lastRide.avgIfeKmpl?.let { "%.1f km/L".format(Locale.US, it) }
+                            ?: lastRide.avgAfeKmpl?.let { "%.1f km/L".format(Locale.US, it) }
+                            ?: "%.1f km/L".format(Locale.US, lastRide.fuelEfficiencyKmplUsed)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CockpitMetricTile("Ride Distance", "%.2f km".format(Locale.US, lastRide.distanceKm), Modifier.weight(1f), CockpitPalette.CyanPrimary)
+                            CockpitMetricTile("Ride Cost", "Rs %.2f".format(Locale.US, lastRide.estimatedCostInr), Modifier.weight(1f))
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CockpitMetricTile("Mileage", mileageDisplay, Modifier.weight(1f), CockpitPalette.Emerald)
+                            CockpitMetricTile("Top Speed", if (lastRide.maxSpeedKph > 0) "${lastRide.maxSpeedKph} km/h" else "—", Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // =========================================================================
+        // SECTION 1 (INDEPENDENT): NAVIGATION HUD BRIDGE
+        // =========================================================================
+        item {
+            CockpitCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Directions, contentDescription = null, tint = CockpitPalette.Emerald)
+                        Column {
+                            Text("1. Navigation HUD", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (nav != null) {
+                                    "${nav.sourcePackage.substringAfterLast('.').uppercase()} • ${nav.maneuverSource.ifBlank { "live" }}"
+                                } else {
+                                    "Google Maps • Waze • OsmAnd (1.5s Watchdog)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CockpitPalette.TextMuted,
+                            )
+                        }
+                    }
+                    StatusPillBadge(
+                        text = when {
+                            nav?.isRerouting == true -> "REROUTING"
+                            nav != null -> "ACTIVE"
+                            else -> "STANDBY"
+                        },
+                        accentColor = if (nav != null) CockpitPalette.Emerald else CockpitPalette.TextMuted,
+                        containerColor = if (nav != null) CockpitPalette.EmeraldContainer else CockpitPalette.TileSurface,
+                    )
+                }
+
+                if (nav != null) {
+                    val arrivalClock = remember(nav.etaMinutes, nav.updatedAtMs) {
+                        if (nav.etaMinutes > 0) {
+                            SimpleDateFormat("HH:mm", Locale.US).format(Date(nav.updatedAtMs + nav.etaMinutes * 60_000L))
+                        } else {
+                            "—"
+                        }
+                    }
+                    Surface(
+                        color = CockpitPalette.WellSurface,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CockpitPalette.CyanPrimary.copy(alpha = 0.4f)),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    modifier = Modifier.size(52.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CockpitPalette.EmeraldContainer,
+                                    border = BorderStroke(1.dp, CockpitPalette.Emerald.copy(alpha = 0.65f)),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = maneuverIconFor(nav.pictogramId),
+                                            contentDescription = ManeuverResolver.labelFor(nav.pictogramId),
+                                            tint = CockpitPalette.Emerald,
+                                            modifier = Modifier.size(30.dp),
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (nav.isRerouting) {
+                                            "Rerouting..."
+                                        } else {
+                                            "${ManeuverResolver.labelFor(nav.pictogramId)} • in ${formatMetersLabel(nav.distanceToTurnMeters)}"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CockpitPalette.CyanPrimary,
+                                    )
+                                    val routeLine = listOfNotNull(
+                                        nav.instructionText.takeIf { it.isNotBlank() },
+                                        nav.streetText.takeIf { it.isNotBlank() && it != nav.instructionText },
+                                    ).joinToString(" • ")
+                                    if (routeLine.isNotBlank()) {
+                                        Text(routeLine, style = MaterialTheme.typography.bodySmall, color = CockpitPalette.TextPrimary)
+                                    }
+                                    if (nav.thenHint.isNotBlank()) {
+                                        Text("Then: ${nav.thenHint}", style = MaterialTheme.typography.labelSmall, color = CockpitPalette.Amber)
+                                    }
+                                }
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CockpitMetricTile("Next Turn", formatMetersLabel(nav.distanceToTurnMeters), Modifier.weight(1f), CockpitPalette.CyanPrimary)
+                                CockpitMetricTile(
+                                    "Total Distance",
+                                    if (nav.remainingMeters > 0) formatMetersLabel(nav.remainingMeters) else "—",
+                                    Modifier.weight(1f),
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CockpitMetricTile(
+                                    "Time Left",
+                                    if (nav.etaMinutes > 0) "${nav.etaMinutes} min" else "—",
+                                    Modifier.weight(1f),
+                                    CockpitPalette.Emerald,
+                                )
+                                CockpitMetricTile("ETA", arrivalClock, Modifier.weight(1f), CockpitPalette.Emerald)
+                            }
+
+                            Surface(
+                                color = CockpitPalette.OledBlack,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "0x5B 0x4F: [${JupiterTextSanitizer.sanitize(nav.clusterLine, 17)}] • 0x5A 0x4E: Picto #${nav.pictogramId}",
+                                    style = tabularMonoStyle(MaterialTheme.typography.labelSmall, CockpitPalette.Emerald),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_SEND_TEST_NAV) },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Send Turn", maxLines = 1) }
+                        TextButton(
+                            onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_CLEAR_NAV) },
+                        ) { Text("Clear Nav") }
+                    }
+                } else {
+                    Text(
+                        text = "Start a route in Google Maps, Waze, or OsmAnd to mirror turn arrows (from notification icon + text), next turn distance, total remaining distance, and ETA.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CockpitPalette.TextMuted,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_SEND_TEST_NAV) },
+                            shape = RoundedCornerShape(999.dp),
+                        ) { Text("Test Nav HUD") }
+                        if (!state.notificationAccessEnabled) {
+                            OutlinedButton(
+                                onClick = onOpenSettings,
+                                shape = RoundedCornerShape(999.dp),
+                            ) { Text("Enable Listener") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =========================================================================
+        // SECTION 2 (INDEPENDENT): CALLING, CALLER ID & PROFILE PHOTO BRIDGE
+        // =========================================================================
+        item {
+            CockpitCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Call, contentDescription = null, tint = CockpitPalette.CyanPrimary)
+                        Column {
+                            Text("2. Calling & Caller ID", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Phone + WhatsApp • Profile Photo • 0x5B 0x43",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CockpitPalette.TextMuted,
+                            )
+                        }
+                    }
+                    StatusPillBadge(
+                        text = when {
+                            call.phase == CallPhase.RINGING -> "RINGING"
+                            call.phase == CallPhase.ACTIVE -> "ON CALL"
+                            state.callControlPermissionGranted -> "READY"
+                            else -> "SETUP"
+                        },
+                        accentColor = when {
+                            call.phase != CallPhase.IDLE -> CockpitPalette.Emerald
+                            state.callControlPermissionGranted -> CockpitPalette.CyanPrimary
+                            else -> CockpitPalette.Amber
+                        },
+                        containerColor = if (call.phase != CallPhase.IDLE) CockpitPalette.EmeraldContainer else CockpitPalette.TileSurface,
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CockpitMetricTile(
+                        label = "Caller ID & Photo",
+                        value = if (state.callControlPermissionGranted) "Enabled" else "Missing Perms",
+                        modifier = Modifier.weight(1f),
+                        valueColor = if (state.callControlPermissionGranted) CockpitPalette.Emerald else CockpitPalette.Amber,
+                    )
+                    CockpitMetricTile(
+                        label = "Quick Auto-SMS",
+                        value = if (state.settings.quickAutoSmsEnabled && state.sendSmsPermissionGranted) "Armed" else if (state.settings.quickAutoSmsEnabled) "No SMS Perm" else "Off",
+                        modifier = Modifier.weight(1f),
+                        valueColor = if (state.settings.quickAutoSmsEnabled && state.sendSmsPermissionGranted) CockpitPalette.Emerald else CockpitPalette.TextMuted,
+                    )
+                }
+
+                Text(
+                    text = "Handlebar during call: Accept (1) / Decline (2) / Decline+SMS (3) • Voice Switch (4) picks up or ends call.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CockpitPalette.TextMuted,
+                )
+
+                call.lastAutoSmsText?.let { sms ->
+                    Text(
+                        text = "Last Auto-SMS -> ${call.lastAutoSmsNumber ?: ""}: \"$sms\"",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CockpitPalette.Amber,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_SIMULATE_CALL) },
+                        shape = RoundedCornerShape(999.dp),
+                    ) { Text("Test Incoming Call") }
+                    OutlinedButton(
+                        onClick = onOpenSettings,
+                        shape = RoundedCornerShape(999.dp),
+                    ) { Text("Call Permissions") }
+                }
+            }
+        }
+
+        // =========================================================================
+        // SECTION 3 (INDEPENDENT): VOICE ASSISTANT & HANDLEBAR SWITCH
+        // =========================================================================
+        item {
+            CockpitCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = CockpitPalette.Amber)
+                        Column {
+                            Text("3. Voice Assistant & Switch", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = state.lastGestureLabel?.let { "Last: $it" }
+                                    ?: "Handlebar switch (0x10[12]=4) -> Gemini / Assistant",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CockpitPalette.TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = state.settings.voiceAssistToGoogleAssistant,
+                        onCheckedChange = { enabled ->
+                            RideStateStore.updateSettings(context) { it.copy(voiceAssistToGoogleAssistant = enabled) }
+                        },
+                    )
+                }
+
+                if (!state.overlayPermissionGranted) {
+                    Surface(
+                        color = CockpitPalette.AmberContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CockpitPalette.Amber.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenSettings() },
+                    ) {
+                        Text(
+                            text = "Tap to grant 'Appear on Top' in Settings so the handlebar button opens Gemini over Google Maps.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFDE68A),
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                Text("Assistant App Target", style = MaterialTheme.typography.labelSmall, color = CockpitPalette.TextMuted)
+                PillSegmentedSelector(
+                    options = VoiceAssistantTarget.entries,
+                    selected = state.settings.voiceAssistantTarget,
+                    labelOf = {
+                        when (it) {
+                            VoiceAssistantTarget.AUTO -> "Auto"
+                            VoiceAssistantTarget.GEMINI_APP -> "Gemini"
+                            VoiceAssistantTarget.GOOGLE_ASSISTANT -> "Google"
+                            VoiceAssistantTarget.SYSTEM_COMMAND -> "System"
+                        }
+                    },
+                    onSelect = { target ->
+                        RideStateStore.updateSettings(context) { it.copy(voiceAssistantTarget = target) }
+                    },
+                )
+
+                Text("Handlebar Voice Switch Mode", style = MaterialTheme.typography.labelSmall, color = CockpitPalette.TextMuted)
+                PillSegmentedSelector(
+                    options = ScooterButtonMode.entries,
+                    selected = state.settings.scooterButtonMode,
+                    labelOf = { it.label },
+                    onSelect = { mode ->
+                        RideStateStore.updateSettings(context) { it.copy(scooterButtonMode = mode) }
+                    },
+                )
+                Text(
+                    text = state.settings.scooterButtonMode.legend,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CockpitPalette.CyanPrimary,
+                )
+                if (state.settings.scooterButtonMode == ScooterButtonMode.MUSIC_PRIMARY) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("1x Play/Pause", "2x Next", "3x Prev", "Hold Gemini").forEach { tag ->
+                            Surface(
+                                color = CockpitPalette.TileSurface,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = tag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CockpitPalette.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = "Calls always stay isolated on priority 1. Multi-tap waits 1.2s after release; Hold needs ~2.4s sustained 0x10[12]=4.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CockpitPalette.TextMuted,
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_TRIGGER_ASSISTANT) },
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Test Gemini / Voice")
+                    }
+                }
+            }
+        }
+
+        // 4. Now Playing & Audio Controls (Album Art, Track/Album/App Source, Animated mm:ss, Nav/Call-Safe Cluster Mirror)
+        item {
+            var nowTickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+            LaunchedEffect(music?.title, music?.isPlaying, music?.positionUpdatedAtMs) {
+                nowTickMs = System.currentTimeMillis()
+                while (music != null && music.isPlaying) {
+                    delay(1_000L)
+                    nowTickMs = System.currentTimeMillis()
+                }
+            }
+            val albumBitmap = remember(music?.artBytes) {
+                music?.artBytes?.let { bytes ->
+                    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                }
+            }
+            val appSourceName = remember(music?.sourcePackage) {
+                music?.formattedAppLabel(context) ?: ""
+            }
+            val clusterSuppressedByNav = state.settings.mirrorNavigation && nav != null
+            val clusterSuppressedByCall = state.incomingCall.phase != CallPhase.IDLE
+            val livePosMs = if (music != null) {
+                val elapsedExtra = if (music.isPlaying) {
+                    ((nowTickMs - music.positionUpdatedAtMs).coerceAtLeast(0L) * music.playbackSpeed).toLong()
+                } else 0L
+                val raw = music.positionMs + elapsedExtra
+                if (music.durationMs > 0L) raw.coerceIn(0L, music.durationMs) else raw.coerceAtLeast(0L)
+            } else 0L
+
+            CockpitCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = CockpitPalette.CyanPrimary)
+                        Text("4. Now Playing & Audio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                    StatusPillBadge(
+                        text = when {
+                            music == null -> "IDLE"
+                            music.isPlaying -> "PLAYING"
+                            else -> "PAUSED"
+                        },
+                        accentColor = if (music?.isPlaying == true) CockpitPalette.Emerald else CockpitPalette.TextMuted,
+                        containerColor = if (music?.isPlaying == true) CockpitPalette.EmeraldContainer else CockpitPalette.TileSurface,
+                        showDot = music?.isPlaying == true,
+                    )
+                }
+
+                // Rich Phone Player Card (Album Art, Track Name, Artist, Album/Track Source, App Source, Live mm:ss Bar)
+                Surface(
+                    color = CockpitPalette.TileSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                color = CockpitPalette.OledBlack,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+                                modifier = Modifier.size(60.dp),
+                            ) {
+                                if (albumBitmap != null) {
+                                    Image(
+                                        bitmap = albumBitmap,
+                                        contentDescription = "Album art",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)),
+                                    )
+                                } else {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = CockpitPalette.CyanPrimary, modifier = Modifier.size(26.dp))
+                                    }
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                if (music != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = music.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Surface(
+                                            color = CockpitPalette.CyanContainer,
+                                            shape = RoundedCornerShape(999.dp),
+                                        ) {
+                                            Text(
+                                                text = appSourceName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = CockpitPalette.CyanPrimary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = music.artist.ifBlank { "Unknown Artist" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CockpitPalette.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (music.album.isNotBlank()) "Album: ${music.album}" else "Track Source: $appSourceName",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CockpitPalette.TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else {
+                                    Text(
+                                        text = if (state.notificationAccessEnabled) "No active track" else "Grant Notification Access",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = CockpitPalette.TextMuted,
+                                    )
+                                    Text(
+                                        text = "Start playing music in Apple Music, Spotify, or YT Music to see track details here.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CockpitPalette.TextMuted,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (music != null) {
+                            if (music.durationMs > 0L) {
+                                val fraction = (livePosMs.toFloat() / music.durationMs.toFloat()).coerceIn(0f, 1f)
+                                LinearProgressIndicator(
+                                    progress = { fraction },
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
+                                    color = CockpitPalette.CyanPrimary,
+                                    trackColor = CockpitPalette.OledBlack,
+                                )
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(formatMediaDuration(livePosMs), style = tabularMonoStyle(MaterialTheme.typography.labelSmall, CockpitPalette.CyanPrimary))
+                                    Text(formatMediaDuration(music.durationMs), style = tabularMonoStyle(MaterialTheme.typography.labelSmall, CockpitPalette.TextMuted))
+                                }
+                            } else {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(
+                                        text = if (livePosMs > 0L) "Elapsed: ${formatMediaDuration(livePosMs)}" else "Playback active",
+                                        style = tabularMonoStyle(MaterialTheme.typography.labelSmall, CockpitPalette.CyanPrimary),
+                                    )
+                                    Text("Duration n/a", style = tabularMonoStyle(MaterialTheme.typography.labelSmall, CockpitPalette.TextMuted))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Scooter Cluster Telemetry Preview
+                Surface(
+                    color = CockpitPalette.OledBlack,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        val row1 = JupiterTextSanitizer.sanitize(music?.title.orEmpty(), maxBytes = 16).ifBlank { "—" }
+                        val row2Raw = if (music != null && state.settings.appendAppSourceToClusterMusic) {
+                            listOf(music.artist, appSourceName).filter { it.isNotBlank() }.joinToString(" ")
+                        } else {
+                            music?.artist.orEmpty()
+                        }
+                        val row2 = JupiterTextSanitizer.sanitize(row2Raw, maxBytes = 16).ifBlank { "—" }
+                        val rowAlbum = JupiterTextSanitizer.sanitize(music?.album.orEmpty(), maxBytes = 16)
+                        val stateText = when {
+                            clusterSuppressedByCall -> "HELD (CALL ACTIVE)"
+                            clusterSuppressedByNav -> "HELD (NAV ACTIVE)"
+                            !state.settings.mirrorMusicTextRows || music == null -> "0x04 Stopped"
+                            music.isPlaying -> "0x00 Playing"
+                            else -> "0x01 Paused"
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            MetricTile("Distance", "%.2f km".format(Locale.US, ride.distanceKm))
-                            MetricTile("Est. Cost", "Rs %.2f".format(Locale.US, ride.estimatedCostInr))
-                            MetricTile("Max Thr", "%.1f%%".format(Locale.US, ride.maxThrottlePct))
-                            MetricTile("Eng / Intake", "${ride.maxEngineTempC ?: "—"} / ${ride.maxIntakeTempC ?: "—"}°C")
+                            Text("SCOOTER CLUSTER FEED (BLE)", style = MaterialTheme.typography.labelSmall, color = CockpitPalette.CyanPrimary)
+                            Text(
+                                text = stateText,
+                                style = tabularMonoStyle(
+                                    MaterialTheme.typography.labelSmall,
+                                    if (clusterSuppressedByCall || clusterSuppressedByNav) CockpitPalette.Amber else CockpitPalette.Emerald,
+                                ),
+                            )
                         }
                         Text(
-                            text = "Saving automatically to local ride history (${ride.sampleCount} ECU samples • ${"%.1f".format(Locale.US, ride.fuelEfficiencyKmplUsed)} km/L @ Rs ${"%.0f".format(Locale.US, ride.fuelPricePerLiter)}/L)",
+                            text = "0x62 Track: [$row1]   0x63 Artist: [$row2]",
+                            style = tabularMonoStyle(MaterialTheme.typography.labelSmall, CockpitPalette.TextPrimary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (state.settings.sendExperimentalNativeMedia && rowAlbum.isNotBlank()) {
+                            Text(
+                                text = "0x61 Album: [$rowAlbum]",
+                                style = tabularMonoStyle(MaterialTheme.typography.labelSmall, CockpitPalette.TextMuted),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (state.settings.sendTrackTimeIn0x60 && music != null && music.durationMs > 0L) {
+                            Text(
+                                text = "0x60 U577 Time: ${formatMediaDuration(livePosMs)} / ${formatMediaDuration(music.durationMs)}",
+                                style = tabularMonoStyle(MaterialTheme.typography.labelSmall, CockpitPalette.CyanPrimary),
+                            )
+                        }
+                        Text(
+                            text = "Cluster renders text + play state only (Jupiter 125 BLE has no album-art/image opcode; animated progress shows here in app).",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF94A3B8),
+                            color = CockpitPalette.TextMuted,
                         )
                     }
                 }
-            }
-        }
 
-        // Handlebar Call Control & Quick Auto-SMS Card
-        item {
-            val call = state.incomingCall
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                // Intuitive Large Pill Transport Buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = { RideForegroundService.sendMediaCommand(context, ClusterMediaCommand.PREVIOUS) },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.SkipPrevious, contentDescription = "Previous track")
+                        Spacer(Modifier.width(4.dp))
+                        Text("Prev", maxLines = 1)
+                    }
+                    Button(
+                        onClick = { RideForegroundService.sendMediaCommand(context, ClusterMediaCommand.TOGGLE) },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1.25f),
+                    ) {
                         Icon(
-                            imageVector = if (call.phase == CallPhase.RINGING) Icons.Default.Call else Icons.Default.CallEnd,
-                            contentDescription = null,
-                            tint = if (call.phase == CallPhase.RINGING) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                            imageVector = if (music?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Play or Pause",
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Handlebar Call & Quick Auto-SMS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (music?.isPlaying == true) "Pause" else "Play", maxLines = 1)
                     }
-                    when (call.phase) {
-                        CallPhase.RINGING -> {
-                            Text(
-                                text = "RINGING: ${call.clusterDisplayLabel()}" +
-                                    (if (call.phoneNumber.isNotBlank()) " (${call.phoneNumber})" else ""),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.secondary,
-                            )
-                            Text(
-                                text = "Cluster 0x5B 0x43 mirrored • Switch 1=Accept, 2=Reject, 3=Reject+SMS",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF7DD3FC),
-                            )
-                        }
-                        CallPhase.ACTIVE -> {
-                            Text(
-                                text = "CALL ACTIVE: ${call.clusterDisplayLabel()}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        CallPhase.IDLE -> {
-                            Text(
-                                text = "Cluster switch codes 1/2/3 accept, reject, or reject with instant Auto-SMS (inspired by RideLink).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF94A3B8),
-                            )
-                        }
-                    }
-                    call.lastAutoSmsText?.let { smsText ->
-                        Text(
-                            text = "Last Auto-SMS -> ${call.lastAutoSmsNumber ?: ""}: \"$smsText\"",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFFBBF24),
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (call.phase == CallPhase.IDLE) {
-                            OutlinedButton(onClick = {
-                                RideForegroundService.sendAction(context, RideForegroundService.ACTION_SIMULATE_CALL)
-                            }) {
-                                Text("Simulate Call")
-                            }
-                        } else {
-                            Button(onClick = {
-                                RideForegroundService.sendAction(context, RideForegroundService.ACTION_ACCEPT_CALL)
-                            }) {
-                                Text("Accept")
-                            }
-                            OutlinedButton(onClick = {
-                                RideForegroundService.sendAction(context, RideForegroundService.ACTION_REJECT_CALL_SMS)
-                            }) {
-                                Text("Reject + SMS")
-                            }
-                            TextButton(onClick = {
-                                RideForegroundService.sendAction(context, RideForegroundService.ACTION_CLEAR_CALL)
-                            }) {
-                                Text("Clear")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Now Playing Music Bridge Card (Apple Music / Spotify / YouTube Music)
-        item {
-            val music = state.nowPlaying
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Now Playing Music Bridge", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    if (music != null) {
-                        Text(
-                            text = "${if (music.isPlaying) "PLAYING" else "PAUSED"} • ${music.sourcePackage}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary,
-                        )
-                        Text(music.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        if (music.artist.isNotBlank()) {
-                            Text(music.artist, style = MaterialTheme.typography.bodyMedium, color = Color(0xFF94A3B8))
-                        }
-                        val preview1 = JupiterTextSanitizer.sanitize(music.title, 17)
-                        val preview2 = JupiterTextSanitizer.sanitize(music.artist, 17)
-                        Text(
-                            text = "Cluster rows: [$preview1] / [$preview2]",
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF7DD3FC),
-                        )
-                    } else {
-                        Text(
-                            text = if (state.notificationAccessEnabled) {
-                                "Play music in Apple Music, Spotify, or YT Music to mirror track info onto your cluster."
-                            } else {
-                                "Enable Notification Access in the Connect tab so MediaSessionManager can read Apple Music / Spotify."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8),
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            RideForegroundService.sendAction(context, RideForegroundService.ACTION_SEND_TEST_MUSIC)
-                        }) {
-                            Text("Test Music on Cluster")
-                        }
-                    }
-                }
-            }
-        }
-
-        // Google Maps / Waze Navigation HUD Bridge Card
-        item {
-            val nav = state.activeNav
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Directions, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Navigation HUD Bridge", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    if (nav != null) {
-                        Text(
-                            text = "${ManeuverResolver.labelFor(nav.pictogramId)} in ${formatMetersLabel(nav.distanceToTurnMeters)} • Total ${formatMetersLabel(nav.remainingMeters)} • ETA ${nav.etaMinutes}m",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        val routeLine = listOfNotNull(
-                            nav.instructionText.takeIf { it.isNotBlank() },
-                            nav.streetText.takeIf { it.isNotBlank() && it != nav.instructionText },
-                            nav.thenHint.takeIf { it.isNotBlank() }?.let { "Then: $it" },
-                        ).joinToString(" • ")
-                        if (routeLine.isNotBlank()) {
-                            Text(
-                                text = routeLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFCBD5E1),
-                            )
-                        }
-                        Text(
-                            text = "Cluster: [${nav.clusterLine}]",
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF6EE7B7),
-                        )
-                    } else {
-                        Text(
-                            text = "Start a route in Google Maps, Waze, or OsmAnd to mirror turn arrows & distance automatically.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8),
-                        )
-                    }
-                    OutlinedButton(onClick = {
-                        RideForegroundService.sendAction(context, RideForegroundService.ACTION_SEND_TEST_NAV)
-                    }) {
-                        Text("Send Test Turn")
-                    }
-                }
-            }
-        }
-
-        // Gemini Voice Overlay Bridge Card (Power-Button Mode)
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Mic, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Gemini Voice Assistant (Power-Button Mode)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    Text(
-                        text = "Pressing Voice Assist on the cluster (0x10 switch=4 or double-tap/hold gap) wakes the phone if needed and opens Gemini's hands-free overlay over Maps or the lockscreen.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF94A3B8),
-                    )
-                    state.lastGestureLabel?.let {
-                        Text("Last trigger: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
-                    }
-                    OutlinedButton(onClick = {
-                        RideForegroundService.sendAction(context, RideForegroundService.ACTION_TRIGGER_ASSISTANT)
-                    }) {
-                        Text("Test Gemini Overlay Now")
+                    OutlinedButton(
+                        onClick = { RideForegroundService.sendMediaCommand(context, ClusterMediaCommand.NEXT) },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Next", maxLines = 1)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Default.SkipNext, contentDescription = "Next track")
                     }
                 }
             }
         }
     }
+
+    latestRideGraphTarget?.let { target ->
+        RideGraphsDialog(ride = target, onDismiss = { latestRideGraphTarget = null })
+    }
+}
+
+private enum class RideHistoryFilter(val label: String) {
+    ALL("All"),
+    STARRED("Starred"),
+    ALERTS("Alerts"),
+    ISS("iSS Stops"),
 }
 
 @Composable
@@ -684,20 +1638,53 @@ private fun TripsAndFuelTab(
     var expandedRideId by remember { mutableStateOf<Long?>(null) }
     var renameTarget by remember { mutableStateOf<RideRecord?>(null) }
     var renameInput by remember { mutableStateOf("") }
+    var deleteRideTarget by remember { mutableStateOf<RideRecord?>(null) }
+    var deleteFuelTarget by remember { mutableStateOf<FuelFillEntry?>(null) }
     var syncStatusNote by remember { mutableStateOf<String?>(null) }
     var photoTargetRideId by remember { mutableStateOf<Long?>(null) }
     var photoTargetFuelId by remember { mutableStateOf<Long?>(null) }
     var previewPhotoPath by remember { mutableStateOf<String?>(null) }
+    var graphTargetRide by remember { mutableStateOf<RideRecord?>(null) }
+    var showAllFuelLogs by remember { mutableStateOf(false) }
+    var rideSearchQuery by remember { mutableStateOf("") }
+    var rideFilter by remember { mutableStateOf(RideHistoryFilter.ALL) }
+    var showServiceDialog by remember { mutableStateOf(false) }
+    var syncExpanded by remember(state.settings.fuelioFolderUri, state.settings.fuelioCsvUri) {
+        mutableStateOf(state.settings.fuelioFolderUri.isBlank() && state.settings.fuelioCsvUri.isBlank())
+    }
+    val currentOdoKm = remember(state.telemetry.odometerKm, state.lastTelemetrySnapshot, state.rideHistory, state.fuelLogs) {
+        HomeScooterStats.resolve(
+            live = state.telemetry,
+            isLiveConnected = state.connectionState == ConnectionState.CONNECTED,
+            cachedSnapshot = state.lastTelemetrySnapshot,
+            rideHistory = state.rideHistory,
+            fuelLogs = state.fuelLogs,
+            fuelSummary = state.fuelSummary,
+        ).odometerKm
+    }
+    val filteredRides = remember(state.rideHistory, rideSearchQuery, rideFilter) {
+        val q = rideSearchQuery.trim()
+        state.rideHistory.filter { ride ->
+            val matchesFilter = when (rideFilter) {
+                RideHistoryFilter.ALL -> true
+                RideHistoryFilter.STARRED -> ride.starred
+                RideHistoryFilter.ALERTS -> ride.engineConditionSeverity != EngineHealthSeverity.OK
+                RideHistoryFilter.ISS -> ride.issStopCountDelta > 0
+            }
+            val matchesQuery = q.isBlank() ||
+                ride.title.contains(q, ignoreCase = true) ||
+                ride.engineConditionDetails.contains(q, ignoreCase = true) ||
+                ride.engineConditionHeadline.contains(q, ignoreCase = true)
+            matchesFilter && matchesQuery
+        }
+    }
 
     val fuelioFolderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
         if (treeUri != null) {
             runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    treeUri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
+                context.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             RideStateStore.updateSettings(context) { it.copy(fuelioFolderUri = treeUri.toString()) }
             syncStatusNote = "Syncing Fuelio folder & photos..."
@@ -719,10 +1706,7 @@ private fun TripsAndFuelTab(
     ) { csvUri ->
         if (csvUri != null) {
             runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    csvUri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
+                context.contentResolver.takePersistableUriPermission(csvUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             RideStateStore.updateSettings(context) { it.copy(fuelioCsvUri = csvUri.toString()) }
             syncStatusNote = "Importing Fuelio CSV..."
@@ -733,6 +1717,24 @@ private fun TripsAndFuelTab(
                         RideStateStore.recordFuelioSyncReport(context, rep)
                         rep.summaryLine()
                     }.getOrElse { "CSV import failed: ${it.message}" }
+                }
+                syncStatusNote = msg
+            }
+        }
+    }
+
+    val fuelioMultiFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            syncStatusNote = "Importing ${uris.size} Drive/local file(s)..."
+            scope.launch {
+                val msg = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val rep = FuelioSyncManager.importFromMultipleUris(context, uris)
+                        RideStateStore.recordFuelioSyncReport(context, rep)
+                        rep.summaryLine()
+                    }.getOrElse { "Multi-file import failed: ${it.message}" }
                 }
                 syncStatusNote = msg
             }
@@ -803,39 +1805,55 @@ private fun TripsAndFuelTab(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Fuelio & Google Drive Sync Card
+        // Collapsible Fuelio & Google Drive Sync Card
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Fuelio & Google Drive Sync (CSV + Photos)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            CockpitCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { syncExpanded = !syncExpanded },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = if (state.settings.fuelioFolderUri.isNotBlank() || state.settings.fuelioCsvUri.isNotBlank()) {
+                                Icons.Default.CloudDone
+                            } else {
+                                Icons.Default.CloudSync
+                            },
+                            contentDescription = null,
+                            tint = CockpitPalette.CyanPrimary,
+                        )
+                        Column {
+                            Text("Fuelio & Drive Sync", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            val note = syncStatusNote ?: state.settings.lastFuelioSyncSummary.takeIf { it.isNotBlank() }
+                                ?: "Pick folder, CSV, or ZIP backup"
+                            Text(note, style = MaterialTheme.typography.labelSmall, color = CockpitPalette.Emerald, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                    Text(
-                        text = "Pick your Fuelio backup folder or CSV from local phone storage or Google Drive to merge fill-ups + receipt photos, or save combined Trips + ECU + Photos backups back to Drive.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF94A3B8),
+                    Icon(
+                        imageVector = if (syncExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = CockpitPalette.TextMuted,
                     )
-                    val note = syncStatusNote ?: state.settings.lastFuelioSyncSummary.takeIf { it.isNotBlank() }
-                    if (!note.isNullOrBlank()) {
-                        Text(note, style = MaterialTheme.typography.labelSmall, color = Color(0xFF6EE7B7))
-                    }
+                }
+
+                if (syncExpanded) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { fuelioFolderLauncher.launch(null) },
-                            modifier = Modifier.weight(1f),
-                        ) {
+                        Button(onClick = { fuelioFolderLauncher.launch(null) }, shape = RoundedCornerShape(999.dp), modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Sync Folder")
                         }
                         OutlinedButton(
                             onClick = { fuelioCsvLauncher.launch(arrayOf("text/*", "application/csv", "text/csv", "*/*")) },
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Import CSV")
-                        }
+                        ) { Text("Import CSV") }
+                        OutlinedButton(
+                            onClick = { fuelioMultiFileLauncher.launch(arrayOf("text/*", "application/csv", "text/csv", "image/*", "*/*")) },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Pick Files") }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
@@ -843,18 +1861,14 @@ private fun TripsAndFuelTab(
                                 val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
                                 exportZipLauncher.launch("jupiter_fuelio_backup_$stamp.zip")
                             },
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Save Combined .zip")
-                        }
+                        ) { Text("Backup .zip") }
                         OutlinedButton(
-                            onClick = {
-                                restoreZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
-                            },
+                            onClick = { restoreZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Restore .zip")
-                        }
+                        ) { Text("Restore .zip") }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
@@ -862,10 +1876,9 @@ private fun TripsAndFuelTab(
                                 val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
                                 exportFuelioCsvLauncher.launch("vehicle-1-sync-$stamp.csv")
                             },
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Save Fuelio CSV")
-                        }
+                        ) { Text("Export CSV") }
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
@@ -882,16 +1895,15 @@ private fun TripsAndFuelTab(
                                                 RideStateStore.reloadFromDatabase(context)
                                                 "Imported $importedRides old ride CSV log(s)"
                                             }
-                                            else -> "No local /Fuelio CSV found; tap 'Sync Folder' or 'Import CSV' to pick Drive/Fuelio export."
+                                            else -> "No local /Fuelio CSV found; use Sync Folder or Import CSV."
                                         }
                                     }
                                     syncStatusNote = msg
                                 }
                             },
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Scan Local Logs")
-                        }
+                        ) { Text("Scan Logs") }
                     }
                     if (state.settings.fuelioFolderUri.isNotBlank() || state.settings.fuelioCsvUri.isNotBlank()) {
                         OutlinedButton(
@@ -912,6 +1924,7 @@ private fun TripsAndFuelTab(
                                     syncStatusNote = msg
                                 }
                             },
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -923,60 +1936,96 @@ private fun TripsAndFuelTab(
             }
         }
 
-        // Full-to-Full Fuel Economy & Cost/km Tracker
+        // Service & Maintenance Countdown Card
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Default.LocalGasStation, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Full-to-Full Fuel & Cost/km", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        }
-                        Button(onClick = onOpenFuelLog) { Text("+ Fill-Up") }
+            ServiceCountdownCard(
+                currentOdoKm = currentOdoKm,
+                lastServiceOdoKm = state.settings.lastServiceOdoKm,
+                intervalKm = state.settings.serviceIntervalKm,
+                insuranceExpiry = state.settings.insuranceExpiry,
+                pucExpiry = state.settings.pucExpiry,
+                ecuServiceDue = state.telemetry.serviceReminderDue,
+                onMarkServiced = {
+                    val stampOdo = currentOdoKm ?: return@ServiceCountdownCard
+                    RideStateStore.updateSettings(context) { it.copy(lastServiceOdoKm = stampOdo) }
+                    syncStatusNote = "Marked serviced at %.1f km".format(Locale.US, stampOdo)
+                },
+                onConfigure = { showServiceDialog = true },
+            )
+        }
+
+        // Full-to-Full Fuel Economy & Fill-Up Card
+        item {
+            CockpitCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.LocalGasStation, contentDescription = null, tint = CockpitPalette.Emerald)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Full-to-Full Fuel & Cost/km", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        MetricTile(
-                            "Latest Tank",
-                            fuelStats.latestFullToFullKmpl?.let { "%.1f km/L".format(Locale.US, it) } ?: "Need 2 full",
-                        )
-                        MetricTile(
-                            "Overall Avg",
-                            fuelStats.averageFullToFullKmpl?.let { "%.1f km/L".format(Locale.US, it) } ?: "—",
-                        )
-                        MetricTile(
-                            "Cost / km",
-                            fuelStats.overallCostPerKm?.let { "Rs %.2f".format(Locale.US, it) } ?: "—",
-                        )
-                        MetricTile(
-                            "Petrol Price",
-                            "Rs %.1f/L".format(Locale.US, fuelStats.latestPricePerLiter ?: state.settings.fuelPricePerLiter),
-                        )
-                    }
-                    Text(
-                        text = "${fuelStats.fillCount} fill-ups (${fuelStats.fullFillCount} full-tank) • ${"%.2f".format(Locale.US, fuelStats.totalLiters)} L • Rs ${"%.0f".format(Locale.US, fuelStats.totalSpentInr)} spent • ${"%.1f".format(Locale.US, fuelStats.totalTrackedKm)} tracked km",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF94A3B8),
+                    Button(onClick = onOpenFuelLog, shape = RoundedCornerShape(999.dp)) { Text("+ Fill-Up") }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CockpitMetricTile(
+                        label = "Tank Avg Mileage",
+                        value = (fuelStats.latestFullToFullKmpl ?: fuelStats.averageFullToFullKmpl)?.let { "%.1f km/L".format(Locale.US, it) } ?: "Need 2 Fills",
+                        modifier = Modifier.weight(1f),
+                        valueColor = CockpitPalette.Emerald,
                     )
-                    if (state.fuelLogs.isNotEmpty()) {
-                        HorizontalDivider(color = Color(0xFF23324D))
-                        state.fuelLogs.take(10).forEach { fill ->
-                            FuelFillRow(
-                                entry = fill,
-                                onAttachPhoto = {
-                                    photoTargetRideId = null
-                                    photoTargetFuelId = fill.id
-                                    attachPhotoLauncher.launch(arrayOf("image/*"))
-                                },
-                                onViewPhoto = { path -> previewPhotoPath = path },
-                                onDelete = { RideStateStore.deleteFuelFill(context, fill.id) },
+                    CockpitMetricTile(
+                        label = "Petrol Rate",
+                        value = "Rs %.2f/L".format(Locale.US, fuelStats.latestPricePerLiter ?: state.settings.fuelPricePerLiter),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CockpitMetricTile(
+                        label = "Cost / km",
+                        value = fuelStats.overallCostPerKm?.let { "Rs %.2f/km".format(Locale.US, it) } ?: "—",
+                        modifier = Modifier.weight(1f),
+                        valueColor = CockpitPalette.CyanPrimary,
+                    )
+                    CockpitMetricTile(
+                        label = "Total Spent",
+                        value = "Rs %.2f".format(Locale.US, fuelStats.totalSpentInr),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Text(
+                    text = "${fuelStats.fillCount} fill-ups (${fuelStats.fullFillCount} full-tank) • ${"%.2f".format(Locale.US, fuelStats.totalLiters)} L • ${"%.1f".format(Locale.US, fuelStats.totalTrackedKm)} tracked km",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CockpitPalette.TextMuted,
+                )
+
+                if (state.fuelLogs.isNotEmpty()) {
+                    HorizontalDivider(color = CockpitPalette.BorderSubtle)
+                    val shownFuelLogs = if (showAllFuelLogs) state.fuelLogs else state.fuelLogs.take(10)
+                    shownFuelLogs.forEach { fill ->
+                        FuelFillRow(
+                            entry = fill,
+                            onAttachPhoto = {
+                                photoTargetRideId = null
+                                photoTargetFuelId = fill.id
+                                attachPhotoLauncher.launch(arrayOf("image/*"))
+                            },
+                            onViewPhoto = { path -> previewPhotoPath = path },
+                            onDelete = { deleteFuelTarget = fill },
+                        )
+                    }
+                    if (state.fuelLogs.size > 10) {
+                        TextButton(
+                            onClick = { showAllFuelLogs = !showAllFuelLogs },
+                            modifier = Modifier.align(Alignment.End),
+                        ) {
+                            Text(
+                                text = if (showAllFuelLogs) "Show recent 10" else "Show all ${state.fuelLogs.size} fill-ups",
+                                style = MaterialTheme.typography.labelSmall,
                             )
                         }
                     }
@@ -984,62 +2033,105 @@ private fun TripsAndFuelTab(
             }
         }
 
-        // Saved Ride History Header
+        // Saved Ride History Header + Search & Filters
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text("Saved Ride History (${state.rideHistory.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "Cost, Max Throttle, Engine Condition, Engine & Intake Temps",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF94A3B8),
-                    )
-                }
-                OutlinedButton(
-                    onClick = {
-                        val exported = RideStateStore.ensureDatabase(context).exportHistoryCsv(context)
-                        if (exported != null) {
-                            val share = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/csv"
-                                putExtra(Intent.EXTRA_STREAM, exported.second)
-                                putExtra(Intent.EXTRA_SUBJECT, "JupiterXonnect Rides & Fuel Export")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(Intent.createChooser(share, "Share Rides & Fuel CSV"))
-                        }
-                    },
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Export CSV")
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Saved Ride History (${filteredRides.size}/${state.rideHistory.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Tap any ride for ECU summary or 1 Hz graphs",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CockpitPalette.TextMuted,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val exported = RideStateStore.ensureDatabase(context).exportHistoryCsv(context)
+                            if (exported != null) {
+                                val share = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/csv"
+                                    putExtra(Intent.EXTRA_STREAM, exported.second)
+                                    putExtra(Intent.EXTRA_SUBJECT, "JupiterXonnect Rides & Fuel Export")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(share, "Share Rides & Fuel CSV"))
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export CSV")
+                    }
+                }
+                if (state.rideHistory.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = rideSearchQuery,
+                        onValueChange = { rideSearchQuery = it },
+                        placeholder = { Text("Search rides or health notes...", style = MaterialTheme.typography.bodySmall) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = if (rideSearchQuery.isNotBlank()) {
+                            {
+                                IconButton(onClick = { rideSearchQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        RideHistoryFilter.entries.forEach { f ->
+                            FilterChip(
+                                selected = rideFilter == f,
+                                onClick = { rideFilter = f },
+                                label = { Text(f.label, style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        if (state.rideHistory.isEmpty()) {
+        if (filteredRides.isEmpty()) {
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("No rides recorded yet", fontWeight = FontWeight.Medium)
-                        Text(
-                            text = "Every ride connected to your Jupiter 125 automatically saves distance, cost (based on full-to-full km/L), max throttle %, engine & intake temperatures, MIL/ISG condition, and full ECU telemetry into local SQLite storage.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8),
-                        )
-                    }
+                CockpitCard {
+                    Text(
+                        text = if (state.rideHistory.isEmpty()) "No rides recorded yet" else "No rides match current filter",
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = if (state.rideHistory.isEmpty()) {
+                            "Every connected ride automatically records distance, cost, max throttle, temperatures, and 1 Hz ECU samples."
+                        } else {
+                            "Try clearing the search box or switching filter chips."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CockpitPalette.TextMuted,
+                    )
                 }
             }
         } else {
-            items(state.rideHistory, key = { it.id }) { ride ->
+            items(filteredRides, key = { it.id }) { ride ->
                 val expanded = expandedRideId == ride.id
                 RideHistoryCard(
                     ride = ride,
                     expanded = expanded,
                     onToggleExpand = { expandedRideId = if (expanded) null else ride.id },
+                    onViewGraphs = { graphTargetRide = ride },
+                    onShareCard = {
+                        RideSnapshotExporter.saveRideSummaryCard(context, ride)?.let {
+                            RideSnapshotExporter.shareSnapshot(context, it.second)
+                        }
+                    },
                     onToggleStar = { RideStateStore.toggleRideStar(context, ride.id) },
                     onRename = {
                         renameTarget = ride
@@ -1051,7 +2143,7 @@ private fun TripsAndFuelTab(
                         attachPhotoLauncher.launch(arrayOf("image/*"))
                     },
                     onViewPhoto = { path -> previewPhotoPath = path },
-                    onDelete = { RideStateStore.deleteRide(context, ride.id) },
+                    onDelete = { deleteRideTarget = ride },
                 )
             }
         }
@@ -1075,17 +2167,367 @@ private fun TripsAndFuelTab(
                     renameTarget = null
                 }) { Text("Save") }
             },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
-            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } },
         )
     }
 
     previewPhotoPath?.let { path ->
-        PhotoViewerDialog(
-            photoPath = path,
-            onDismiss = { previewPhotoPath = null },
+        PhotoViewerDialog(photoPath = path, onDismiss = { previewPhotoPath = null })
+    }
+
+    graphTargetRide?.let { target ->
+        RideGraphsDialog(ride = target, onDismiss = { graphTargetRide = null })
+    }
+
+    deleteRideTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteRideTarget = null },
+            title = { Text("Delete Ride?") },
+            text = { Text("Remove \"${target.title}\" (${"%.2f".format(Locale.US, target.distanceKm)} km) from Ride History? This cannot be undone.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        RideStateStore.deleteRide(context, target.id)
+                        deleteRideTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CockpitPalette.Coral),
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleteRideTarget = null }) { Text("Cancel") } },
         )
+    }
+
+    deleteFuelTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteFuelTarget = null },
+            title = { Text("Delete Fuel Fill-Up?") },
+            text = { Text("Remove %.2f L at Odo %.1f km (Rs %.2f)?".format(Locale.US, target.liters, target.odometerKm, target.totalCost)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        RideStateStore.deleteFuelFill(context, target.id)
+                        deleteFuelTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CockpitPalette.Coral),
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleteFuelTarget = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (showServiceDialog) {
+        ServiceSettingsDialog(
+            state = state,
+            currentOdoKm = currentOdoKm,
+            onDismiss = { showServiceDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun EcuDiagnosticsTab(state: AppUiState) {
+    val context = LocalContext.current
+    val t = state.telemetry
+    val scooterName = state.connectedName ?: state.settings.savedName.ifBlank { "2025 Jupiter 125 (U566)" }
+    val faultCount = listOf(
+        t.milCheckEngineOn,
+        (t.milBlinkCode ?: 0) > 0,
+        (t.isgBlinkCode ?: 0) > 0,
+        t.fuelSensorFailure,
+    ).count { it }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            CockpitCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, tint = CockpitPalette.CyanPrimary)
+                        Column {
+                            Text("ECU Snapshot (0x11[17])", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Capture bit: ${t.captureScreenshotFlag ?: "—"} • ${if (state.lastSnapshotPath != null) "Saved" else "Ready"}",
+                                style = tabularMonoStyle(MaterialTheme.typography.labelSmall, CockpitPalette.TextMuted),
+                            )
+                        }
+                    }
+                    StatusPillBadge(
+                        text = if (state.connectionState == ConnectionState.CONNECTED) "LIVE" else "OFFLINE",
+                        accentColor = if (state.connectionState == ConnectionState.CONNECTED) CockpitPalette.Emerald else CockpitPalette.TextMuted,
+                        containerColor = if (state.connectionState == ConnectionState.CONNECTED) CockpitPalette.EmeraldContainer else CockpitPalette.TileSurface,
+                        showDot = state.connectionState == ConnectionState.CONNECTED,
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_SAMPLE_ECU) },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Load Sample ECU") }
+                    Button(
+                        onClick = {
+                            val saved = RideSnapshotExporter.saveSnapshot(context, t, scooterName)
+                            if (saved != null) {
+                                RideSnapshotExporter.shareSnapshot(context, saved.second)
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Capture & Share") }
+                }
+            }
+        }
+
+        item {
+            EcuSensorGridCard(
+                title = "Engine & Fuel Injection (0x10 / 0x18)",
+                badgeText = if ((t.engineTempC ?: 0) >= 115) "Warm ${t.engineTempC}°C" else "Nominal",
+                badgeAccent = if ((t.engineTempC ?: 0) >= 115) CockpitPalette.Amber else CockpitPalette.Emerald,
+                badgeContainer = if ((t.engineTempC ?: 0) >= 115) CockpitPalette.AmberContainer else CockpitPalette.EmeraldContainer,
+                sensors = listOf(
+                    "Throttle Grip" to (t.throttlePercent?.let { "%.1f %%".format(it) } ?: "—"),
+                    "Engine Load" to (t.engineLoad?.toString() ?: "—"),
+                    "Injection Time" to (t.fuelInjectionTimeUs?.let { "$it us" } ?: "—"),
+                    "Accum Inj Time" to (t.accumulatedFuelInjectionTime?.toString() ?: "—"),
+                    "Injection Vol" to (t.fuelInjectionVolume?.toString() ?: "—"),
+                    "Engine Temp" to (t.engineTempC?.let { "$it°C (raw ${t.engineTempRaw})" } ?: "—"),
+                    "Intake Temp" to (t.intakeAirTempC?.let { "$it°C (raw ${t.intakeAirTempRaw})" } ?: "—"),
+                    "MAP / Baro" to "${t.manifoldAirPressure ?: "—"} / ${t.barometricPressureRaw ?: "—"}",
+                    "Run Time" to (t.engineRunningTime?.let { "${it}s" } ?: "—"),
+                    "Engine RPM" to (t.engineRpm?.toString() ?: "—"),
+                ),
+            )
+        }
+
+        item {
+            EcuSensorGridCard(
+                title = "Electrical & Economy (0x18 / 0x19)",
+                badgeText = t.batteryVoltage?.let { "%.1f V".format(Locale.US, it) } ?: "— V",
+                badgeAccent = CockpitPalette.CyanPrimary,
+                badgeContainer = CockpitPalette.CyanContainer,
+                sensors = listOf(
+                    "Battery Voltage" to (t.batteryVoltage?.let { "%.1f V".format(Locale.US, it) } ?: "—"),
+                    "Ride Mode" to if (t.isPowerMode) "Power" else "Eco",
+                    "Avg / Top Spd" to "${t.averageSpeedKph ?: "—"} / ${t.topSpeedKph ?: "—"} km/h",
+                    "IFE / AFE" to "${t.instantFuelEconomyKmpl ?: "—"} / ${t.averageFuelEconomyKmpl ?: "—"} km/L",
+                    "DTE Range" to (t.distanceToEmptyKm?.let { "$it km" } ?: "—"),
+                    "iSS State" to if (t.issActive) "Active (Stopped)" else "Ready",
+                    "iSS Count" to (t.issCount?.toString() ?: "—"),
+                    "iSS Duration" to (t.issDurationRaw?.toString() ?: "—"),
+                    "0–60 Raw" to (t.time0To60Raw?.toString() ?: "—"),
+                    "ECU Distance" to (t.ecuDistanceTraveled?.toString() ?: "—"),
+                ),
+            )
+        }
+
+        item {
+            EcuSensorGridCard(
+                title = "Faults & Cluster State (0x11)",
+                badgeText = "$faultCount Fault(s)",
+                badgeAccent = if (faultCount == 0) CockpitPalette.Emerald else CockpitPalette.Coral,
+                badgeContainer = if (faultCount == 0) CockpitPalette.EmeraldContainer else CockpitPalette.CoralContainer,
+                sensors = listOf(
+                    "MIL Check Eng" to if (t.milCheckEngineOn) "ON" else "OFF",
+                    "MIL Blink" to (t.milBlinkCode?.toString() ?: "0"),
+                    "ISG Blink" to (t.isgBlinkCode?.toString() ?: "0"),
+                    "Fuel Sensor" to if (t.fuelSensorFailure) "FAILURE" else "OK",
+                    "Service Due" to if (t.serviceReminderDue) "DUE" else "OK",
+                    "Diag Byte" to (t.vehicleDiagnosticsRaw?.let { "0x%02X".format(it) } ?: "—"),
+                    "SW / Model" to "v${t.speedoSwVersion ?: 1} / ${t.vehicleModelId ?: 163}",
+                    "Theme / Backlt" to "T${t.clusterTheme ?: 2} / ${t.backlightIllumination ?: "—"}",
+                    "Switch State" to (t.vehicleState1?.let { "0x%02X".format(it) } ?: "—"),
+                    "BT / OTA" to "${t.btPairMode ?: "—"} / OTA ${t.otaStatus ?: "—"}",
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun EcuSensorGridCard(
+    title: String,
+    badgeText: String,
+    badgeAccent: Color,
+    badgeContainer: Color,
+    sensors: List<Pair<String, String>>,
+) {
+    CockpitCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(end = 8.dp))
+            StatusPillBadge(badgeText, badgeAccent, badgeContainer)
+        }
+        sensors.chunked(2).forEach { pair ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CockpitMetricTile(label = pair[0].first, value = pair[0].second, modifier = Modifier.weight(1f))
+                if (pair.size > 1) {
+                    CockpitMetricTile(label = pair[1].first, value = pair[1].second, modifier = Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RideHistoryCard(
+    ride: RideRecord,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onViewGraphs: () -> Unit,
+    onShareCard: () -> Unit,
+    onToggleStar: () -> Unit,
+    onRename: () -> Unit,
+    onAttachPhoto: () -> Unit,
+    onViewPhoto: (String) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val durMin = ride.durationSec / 60L
+    val durSec = ride.durationSec % 60L
+    val durLabel = if (durMin > 0) "${durMin}m ${durSec}s" else "${durSec}s"
+    val dateLabel = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.US).format(Date(ride.startTimeMs))
+
+    CockpitCard(modifier = Modifier.clickable { onToggleExpand() }) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(ride.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("$dateLabel • $durLabel • ${ride.scooterName}", style = MaterialTheme.typography.labelSmall, color = CockpitPalette.TextMuted)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onToggleStar, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = if (ride.starred) Icons.Default.Star else Icons.Default.StarBorder,
+                        contentDescription = "Star ride",
+                        tint = if (ride.starred) CockpitPalette.Amber else CockpitPalette.TextMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = CockpitPalette.TextMuted,
+                )
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CockpitMetricTile("Distance", "%.2f km".format(Locale.US, ride.distanceKm), Modifier.weight(1f), CockpitPalette.CyanPrimary)
+            CockpitMetricTile("Cost", "Rs %.2f".format(Locale.US, ride.estimatedCostInr), Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CockpitMetricTile("Max Throttle", "%.1f%%".format(Locale.US, ride.maxThrottlePct), Modifier.weight(1f), CockpitPalette.Amber)
+            CockpitMetricTile("Max Speed", "${ride.maxSpeedKph} km/h", Modifier.weight(1f), CockpitPalette.CyanPrimary)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = onViewGraphs,
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.height(30.dp),
+            ) {
+                Icon(Icons.Default.Timeline, contentDescription = null, modifier = Modifier.size(14.dp), tint = CockpitPalette.CyanPrimary)
+                Spacer(Modifier.width(5.dp))
+                Text("1 Hz Graphs", style = MaterialTheme.typography.labelSmall, color = CockpitPalette.CyanPrimary)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onShareCard, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Share, contentDescription = "Share ride card", tint = CockpitPalette.CyanPrimary, modifier = Modifier.size(17.dp))
+                }
+                IconButton(onClick = onAttachPhoto, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.AddAPhoto, contentDescription = "Attach photo", tint = CockpitPalette.TextMuted, modifier = Modifier.size(17.dp))
+                }
+                IconButton(onClick = onRename, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Edit, contentDescription = "Rename", tint = CockpitPalette.TextMuted, modifier = Modifier.size(17.dp))
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = CockpitPalette.TextMuted, modifier = Modifier.size(17.dp))
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Eng Temp: Min ${ride.minEngineTempC ?: "—"} • Avg ${ride.avgEngineTempC?.let { "%.1f".format(Locale.US, it) } ?: "—"} • Max ${ride.maxEngineTempC ?: "—"}°C (raw ${ride.maxEngineTempRaw ?: "—"})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CockpitPalette.TextPrimary,
+                )
+                Text(
+                    text = "Intake Temp: Min ${ride.minIntakeTempC ?: "—"} • Avg ${ride.avgIntakeTempC?.let { "%.1f".format(Locale.US, it) } ?: "—"} • Max ${ride.maxIntakeTempC ?: "—"}°C (raw ${ride.maxIntakeTempRaw ?: "—"})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CockpitPalette.TextPrimary,
+                )
+                Text(
+                    text = ride.engineConditionDetails,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CockpitPalette.TextMuted,
+                )
+            }
+            EngineHealthBadge(ride.engineConditionSeverity, ride.engineConditionHeadline)
+        }
+
+        PhotoThumbnailStrip(ride.photoPaths, onViewPhoto)
+
+        if (expanded) {
+            HorizontalDivider(color = CockpitPalette.BorderSubtle)
+            val summaryPairs = listOf(
+                "Avg / Max Spd" to "%.1f / %d km/h".format(Locale.US, ride.avgSpeedKph, ride.maxSpeedKph),
+                "Avg / Max RPM" to "${ride.avgRpm} / ${ride.maxRpm}",
+                "Trip IFE / AFE" to "${ride.avgIfeKmpl?.let { "%.1f".format(Locale.US, it) } ?: "—"} / ${ride.avgAfeKmpl?.let { "%.1f".format(Locale.US, it) } ?: "—"} km/L",
+                "iSS Stops" to if (ride.issDurationDelta > 0) "${ride.issStopCountDelta} stops (${ride.issDurationDelta}s)" else "${ride.issStopCountDelta} stops",
+                "Eng Min / Avg" to "${ride.minEngineTempC ?: "—"} / ${ride.avgEngineTempC?.let { "%.1f".format(Locale.US, it) } ?: "—"} °C",
+                "Eng Max / Raw" to "${ride.maxEngineTempC ?: "—"} °C / ${ride.maxEngineTempRaw ?: "—"}",
+                "Intake Min / Avg" to "${ride.minIntakeTempC ?: "—"} / ${ride.avgIntakeTempC?.let { "%.1f".format(Locale.US, it) } ?: "—"} °C",
+                "Intake Max / Raw" to "${ride.maxIntakeTempC ?: "—"} °C / ${ride.maxIntakeTempRaw ?: "—"}",
+                "Avg / Max Thr" to "%.1f / %.1f%%".format(Locale.US, ride.avgThrottlePct, ride.maxThrottlePct),
+                "Battery Avg/Max" to "${ride.avgBatteryV?.let { "%.1f".format(Locale.US, it) } ?: "—"} / ${ride.maxBatteryV?.let { "%.1f".format(Locale.US, it) } ?: "—"} V",
+                "Fuel Used" to "%.2f L (%.1f km/L)".format(Locale.US, ride.estimatedFuelLiters, ride.fuelEfficiencyKmplUsed),
+                "Samples / Mode" to "${ride.sampleCount} • ${ride.ecoFrames}E/${ride.powerFrames}P",
+            )
+            summaryPairs.chunked(2).forEach { pair ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CockpitMetricTile(pair[0].first, pair[0].second, Modifier.weight(1f))
+                    if (pair.size > 1) {
+                        CockpitMetricTile(pair[1].first, pair[1].second, Modifier.weight(1f))
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+            Button(
+                onClick = onViewGraphs,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Default.Timeline, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Open 1 Hz Telemetry Graphs")
+            }
+        }
     }
 }
 
@@ -1108,22 +2550,15 @@ private fun PhotoThumbnailStrip(
                     bitmap = bmp,
                     contentDescription = "Receipt or trip photo",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onViewPhoto(path) },
+                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).clickable { onViewPhoto(path) },
                 )
             } else {
                 Surface(
-                    color = Color(0xFF1E293B),
+                    color = CockpitPalette.TileSurface,
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.clickable { onViewPhoto(path) },
                 ) {
-                    Text(
-                        text = File(path).name.take(12),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(8.dp),
-                    )
+                    Text(File(path).name.take(12), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(8.dp))
                 }
             }
         }
@@ -1144,12 +2579,7 @@ private fun PhotoViewerDialog(
         title = { Text(File(photoPath).name) },
         text = {
             if (bmp != null) {
-                Image(
-                    bitmap = bmp,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().height(340.dp),
-                )
+                Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(340.dp))
             } else {
                 Text("Photo file: $photoPath")
             }
@@ -1172,9 +2602,7 @@ private fun PhotoViewerDialog(
                 }
             }) { Text("Share") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
 }
 
@@ -1186,160 +2614,48 @@ private fun FuelFillRow(
     onDelete: () -> Unit,
 ) {
     val dateStr = SimpleDateFormat("MMM dd, HH:mm", Locale.US).format(Date(entry.timestampMs))
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                val tag = if (entry.isFullTank) "FULL" else "PARTIAL"
-                val srcTag = if (entry.source == "fuelio") " • Fuelio" else ""
-                val legText = entry.computedMileageKmpl?.let { kmpl ->
-                    val cpk = entry.computedCostPerKm?.let { " • Rs %.2f/km".format(Locale.US, it) } ?: ""
-                    " • %.1f km/L%s".format(Locale.US, kmpl, cpk)
-                } ?: ""
-                Text(
-                    text = "Odo %.1f km • %.2f L • Rs %.0f [%s%s]".format(Locale.US, entry.odometerKm, entry.liters, entry.totalCost, tag, srcTag),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = "$dateStr @ Rs %.1f/L%s".format(Locale.US, entry.pricePerLiter, legText) +
-                        (if (entry.city.isNotBlank()) " • ${entry.city}" else "") +
-                        if (entry.notes.isNotBlank()) " • ${entry.notes}" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (entry.computedMileageKmpl != null) Color(0xFF34D399) else Color(0xFF94A3B8),
-                )
-            }
-            Row {
-                IconButton(onClick = onAttachPhoto, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.AddAPhoto, contentDescription = "Attach receipt photo", tint = Color(0xFF94A3B8), modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete fuel log", tint = Color(0xFF94A3B8), modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-        PhotoThumbnailStrip(entry.photoPaths, onViewPhoto)
-    }
-}
-
-@Composable
-private fun RideHistoryCard(
-    ride: RideRecord,
-    expanded: Boolean,
-    onToggleExpand: () -> Unit,
-    onToggleStar: () -> Unit,
-    onRename: () -> Unit,
-    onAttachPhoto: () -> Unit,
-    onViewPhoto: (String) -> Unit,
-    onDelete: () -> Unit,
-) {
-    val durMin = ride.durationSec / 60L
-    val durSec = ride.durationSec % 60L
-    val durLabel = if (durMin > 0) "${durMin}m ${durSec}s" else "${durSec}s"
-    val dateLabel = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.US).format(Date(ride.startTimeMs))
-
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = Modifier.fillMaxWidth().clickable { onToggleExpand() },
+    Surface(
+        color = CockpitPalette.TileSurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(ride.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text("$dateLabel • $durLabel • ${ride.scooterName}", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                    val tag = if (entry.isFullTank) "FULL" else "PARTIAL"
+                    val srcTag = if (entry.source == "fuelio") " • Fuelio" else ""
+                    val legText = entry.computedMileageKmpl?.let { kmpl ->
+                        val cpk = entry.computedCostPerKm?.let { " • Rs %.2f/km".format(Locale.US, it) } ?: ""
+                        " • %.1f km/L%s".format(Locale.US, kmpl, cpk)
+                    } ?: ""
+                    Text(
+                        text = "Odo %.1f km • %.2f L • Rs %.2f [%s%s]".format(Locale.US, entry.odometerKm, entry.liters, entry.totalCost, tag, srcTag),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "$dateStr @ Rs %.2f/L%s".format(Locale.US, entry.pricePerLiter, legText) +
+                            (if (entry.city.isNotBlank()) " • ${entry.city}" else "") +
+                            if (entry.notes.isNotBlank()) " • ${entry.notes}" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (entry.computedMileageKmpl != null) CockpitPalette.Emerald else CockpitPalette.TextMuted,
+                    )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onToggleStar, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            imageVector = if (ride.starred) Icons.Default.Star else Icons.Default.StarBorder,
-                            contentDescription = "Star ride",
-                            tint = if (ride.starred) Color(0xFFFBBF24) else Color(0xFF94A3B8),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                Row {
                     IconButton(onClick = onAttachPhoto, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Default.AddAPhoto, contentDescription = "Attach photo", tint = Color(0xFF94A3B8), modifier = Modifier.size(17.dp))
-                    }
-                    IconButton(onClick = onRename, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Default.Edit, contentDescription = "Rename", tint = Color(0xFF94A3B8), modifier = Modifier.size(17.dp))
+                        Icon(Icons.Default.AddAPhoto, contentDescription = "Attach receipt photo", tint = CockpitPalette.TextMuted, modifier = Modifier.size(16.dp))
                     }
                     IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFF94A3B8), modifier = Modifier.size(17.dp))
-                    }
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null,
-                        tint = Color(0xFF94A3B8),
-                    )
-                }
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                MetricTile("Distance", "%.2f km".format(Locale.US, ride.distanceKm))
-                MetricTile("Cost", "Rs %.2f".format(Locale.US, ride.estimatedCostInr))
-                MetricTile("Max Thr", "%.1f%%".format(Locale.US, ride.maxThrottlePct))
-                MetricTile("Max Spd", "${ride.maxSpeedKph} km/h")
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Eng Temp: max ${ride.maxEngineTempC ?: "—"}°C (avg ${ride.avgEngineTempC?.let { "%.0f°C".format(Locale.US, it) } ?: "—"}) • Intake: ${ride.minIntakeTempC ?: "—"}..${ride.maxIntakeTempC ?: "—"}°C",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFCBD5E1),
-                    )
-                    Text(
-                        text = ride.engineConditionDetails,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF94A3B8),
-                    )
-                }
-                EngineHealthBadge(ride.engineConditionSeverity, ride.engineConditionHeadline)
-            }
-
-            PhotoThumbnailStrip(ride.photoPaths, onViewPhoto)
-
-            if (expanded) {
-                HorizontalDivider(color = Color(0xFF23324D))
-                val detailRows = listOf(
-                    "Odometer (Start -> End)" to "${ride.startOdoKm?.let { "%.1f".format(Locale.US, it) } ?: "—"} -> ${ride.endOdoKm?.let { "%.1f".format(Locale.US, it) } ?: "—"} km",
-                    "Fuel Used / Efficiency" to "%.3f L @ %.1f km/L (Rs %.2f/km)".format(Locale.US, ride.estimatedFuelLiters, ride.fuelEfficiencyKmplUsed, ride.costPerKmInr ?: 0.0),
-                    "Throttle (Avg / Max)" to "%.1f%% / %.1f%%".format(Locale.US, ride.avgThrottlePct, ride.maxThrottlePct),
-                    "Speed (Avg / Max)" to "%.1f / %d km/h".format(Locale.US, ride.avgSpeedKph, ride.maxSpeedKph),
-                    "RPM (Avg / Max)" to "${ride.avgRpm} / ${ride.maxRpm}",
-                    "Engine Load (Avg / Max)" to "${ride.avgEngineLoad?.let { "%.1f".format(Locale.US, it) } ?: "—"} / ${ride.maxEngineLoad ?: "—"}",
-                    "Engine Temp (Start/Avg/Max)" to "${ride.startEngineTempC ?: "—"} / ${ride.avgEngineTempC?.let { "%.1f".format(Locale.US, it) } ?: "—"} / ${ride.maxEngineTempC ?: "—"}°C (raw ${ride.maxEngineTempRaw ?: "—"})",
-                    "Intake Temp (Min/Avg/Max)" to "${ride.minIntakeTempC ?: "—"} / ${ride.avgIntakeTempC?.let { "%.1f".format(Locale.US, it) } ?: "—"} / ${ride.maxIntakeTempC ?: "—"}°C (raw ${ride.maxIntakeTempRaw ?: "—"})",
-                    "MAP (Min..Max) / Baro" to "${ride.minMapRaw ?: "—"}..${ride.maxMapRaw ?: "—"} / ${ride.baroRaw ?: "—"}",
-                    "Inj Time (Avg / Max)" to "${ride.avgInjTimeUs ?: "—"} / ${ride.maxInjTimeUs ?: "—"} us",
-                    "Accum Inj Delta / Max Vol" to "${ride.accumInjDelta ?: "—"} / ${ride.maxInjVolume ?: "—"}",
-                    "Battery V (Min/Avg/Max)" to "${ride.minBatteryV?.let { "%.1f".format(Locale.US, it) } ?: "—"} / ${ride.avgBatteryV?.let { "%.1f".format(Locale.US, it) } ?: "—"} / ${ride.maxBatteryV?.let { "%.1f".format(Locale.US, it) } ?: "—"} V",
-                    "Fuel Bars / DTE (Start->End)" to "${ride.startFuelBars ?: "—"}->${ride.endFuelBars ?: "—"} bars • ${ride.startDteKm ?: "—"}->${ride.endDteKm ?: "—"} km",
-                    "ECU Trip IFE (Avg / Best)" to "${ride.avgIfeKmpl?.let { "%.1f".format(Locale.US, it) } ?: "—"} / ${ride.bestIfeKmpl ?: "—"} km/L",
-                    "ECU Cluster AFE (Older Avg)" to "${ride.avgAfeKmpl?.let { "%.1f".format(Locale.US, it) } ?: "—"} km/L",
-                    "iSS Stops / Duration Delta" to "${ride.issStopCountDelta} stops / ${ride.issDurationDelta} raw",
-                    "Eco vs Power Frames" to "${ride.ecoFrames} Eco / ${ride.powerFrames} Power",
-                    "Faults (MIL / ISG / Sensor / Svc)" to "MIL=${ride.milBlinkCodes.ifBlank { if (ride.milOnAny) "ON" else "OK" }} • ISG=${ride.isgBlinkCodes.ifBlank { "OK" }} • Fuel=${if (ride.fuelSensorFaultAny) "FAULT" else "OK"} • Svc=${if (ride.serviceDueAny) "DUE" else "OK"}",
-                    "Photos Attached / Samples" to "${ride.photoPaths.size} photos • ${ride.sampleCount} samples",
-                )
-                detailRows.forEach { (k, v) ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(k, style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8), modifier = Modifier.weight(1f).padding(end = 8.dp))
-                        Text(v, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                        Icon(Icons.Default.Delete, contentDescription = "Delete fill-up", tint = CockpitPalette.TextMuted, modifier = Modifier.size(16.dp))
                     }
                 }
             }
+            PhotoThumbnailStrip(entry.photoPaths, onViewPhoto)
         }
     }
 }
@@ -1347,24 +2663,145 @@ private fun RideHistoryCard(
 @Composable
 private fun EngineHealthBadge(severity: EngineHealthSeverity, label: String) {
     val bg = when (severity) {
-        EngineHealthSeverity.OK -> Color(0xFF14532D)
-        EngineHealthSeverity.CAUTION -> Color(0xFF78350F)
-        EngineHealthSeverity.FAULT -> Color(0xFF7F1D1D)
+        EngineHealthSeverity.OK -> CockpitPalette.EmeraldContainer
+        EngineHealthSeverity.CAUTION -> CockpitPalette.AmberContainer
+        EngineHealthSeverity.FAULT -> CockpitPalette.CoralContainer
     }
     val fg = when (severity) {
-        EngineHealthSeverity.OK -> Color(0xFF86EFAC)
-        EngineHealthSeverity.CAUTION -> Color(0xFFFDE68A)
-        EngineHealthSeverity.FAULT -> Color(0xFFFCA5A5)
+        EngineHealthSeverity.OK -> CockpitPalette.Emerald
+        EngineHealthSeverity.CAUTION -> CockpitPalette.Amber
+        EngineHealthSeverity.FAULT -> CockpitPalette.Coral
     }
-    Surface(color = bg, shape = RoundedCornerShape(999.dp)) {
-        Text(
-            text = label,
-            color = fg,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+    StatusPillBadge(label, fg, bg)
+}
+
+@Composable
+private fun ServiceCountdownCard(
+    currentOdoKm: Double?,
+    lastServiceOdoKm: Double?,
+    intervalKm: Int,
+    insuranceExpiry: String,
+    pucExpiry: String,
+    ecuServiceDue: Boolean,
+    onMarkServiced: () -> Unit,
+    onConfigure: () -> Unit,
+) {
+    val nextDueOdo = lastServiceOdoKm?.let { it + intervalKm }
+    val remainingKm = if (nextDueOdo != null && currentOdoKm != null) nextDueOdo - currentOdoKm else null
+    val progress = if (lastServiceOdoKm != null && currentOdoKm != null && intervalKm > 0) {
+        ((currentOdoKm - lastServiceOdoKm) / intervalKm.toDouble()).toFloat().coerceIn(0f, 1f)
+    } else 0f
+    val isUrgent = ecuServiceDue || (remainingKm != null && remainingKm <= 300.0)
+
+    CockpitCard(borderColor = if (isUrgent) CockpitPalette.Amber.copy(alpha = 0.6f) else CockpitPalette.BorderSubtle) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.Build, contentDescription = null, tint = if (isUrgent) CockpitPalette.Amber else CockpitPalette.CyanPrimary)
+                Column {
+                    Text("Service & Maintenance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = when {
+                            remainingKm != null && remainingKm <= 0.0 -> "Service overdue by ${"%.0f".format(Locale.US, -remainingKm)} km"
+                            remainingKm != null -> "${"%.0f".format(Locale.US, remainingKm)} km left (due at ${"%.0f".format(Locale.US, nextDueOdo!!)} km)"
+                            else -> "Set last service odo (interval $intervalKm km)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isUrgent) CockpitPalette.Amber else CockpitPalette.TextMuted,
+                    )
+                }
+            }
+            OutlinedButton(onClick = onConfigure, shape = RoundedCornerShape(999.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                Text("Edit", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        if (lastServiceOdoKm != null) {
+            LinearProgressIndicator(
+                progress = { progress },
+                color = if (isUrgent) CockpitPalette.Amber else CockpitPalette.CyanPrimary,
+                trackColor = CockpitPalette.TileSurface,
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CockpitMetricTile("Insurance Exp", insuranceExpiry.ifBlank { "Not set" }, Modifier.weight(1f))
+            CockpitMetricTile("PUC Exp", pucExpiry.ifBlank { "Not set" }, Modifier.weight(1f))
+        }
+        if (currentOdoKm != null) {
+            OutlinedButton(onClick = onMarkServiced, shape = RoundedCornerShape(999.dp), modifier = Modifier.fillMaxWidth()) {
+                Text("Mark Serviced Now (%.1f km)".format(Locale.US, currentOdoKm))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServiceSettingsDialog(
+    state: AppUiState,
+    currentOdoKm: Double?,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var lastOdo by remember {
+        mutableStateOf(
+            (state.settings.lastServiceOdoKm ?: currentOdoKm)?.let { "%.1f".format(Locale.US, it) } ?: ""
         )
     }
+    var interval by remember { mutableStateOf(state.settings.serviceIntervalKm.toString()) }
+    var insurance by remember { mutableStateOf(state.settings.insuranceExpiry) }
+    var puc by remember { mutableStateOf(state.settings.pucExpiry) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Service & Documents") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = lastOdo,
+                    onValueChange = { lastOdo = it },
+                    label = { Text("Last Service Odo (km)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = interval,
+                    onValueChange = { interval = it },
+                    label = { Text("Service Interval (km)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = insurance,
+                    onValueChange = { insurance = it },
+                    label = { Text("Insurance Expiry (e.g. 2027-06-15)") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = puc,
+                    onValueChange = { puc = it },
+                    label = { Text("PUC Expiry (e.g. 2027-03-01)") },
+                    singleLine = true,
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                RideStateStore.updateSettings(context) { cur ->
+                    cur.copy(
+                        lastServiceOdoKm = lastOdo.toDoubleOrNull()?.takeIf { it > 0.0 } ?: cur.lastServiceOdoKm,
+                        serviceIntervalKm = interval.toIntOrNull()?.coerceIn(500, 10_000) ?: cur.serviceIntervalKm,
+                        insuranceExpiry = insurance.trim(),
+                        pucExpiry = puc.trim(),
+                    )
+                }
+                onDismiss()
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -1373,8 +2810,18 @@ private fun FuelFillDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val fallbackOdo = remember(state.telemetry.odometerKm, state.lastTelemetrySnapshot, state.rideHistory, state.fuelLogs) {
+        HomeScooterStats.resolve(
+            live = state.telemetry,
+            isLiveConnected = state.connectionState == ConnectionState.CONNECTED,
+            cachedSnapshot = state.lastTelemetrySnapshot,
+            rideHistory = state.rideHistory,
+            fuelLogs = state.fuelLogs,
+            fuelSummary = state.fuelSummary,
+        ).odometerKm
+    }
     var odoInput by remember {
-        mutableStateOf(state.telemetry.odometerKm?.let { "%.1f".format(Locale.US, it) } ?: "")
+        mutableStateOf(fallbackOdo?.let { "%.1f".format(Locale.US, it) } ?: "")
     }
     var litersInput by remember { mutableStateOf("") }
     var priceInput by remember {
@@ -1392,10 +2839,7 @@ private fun FuelFillDialog(
         onDismissRequest = onDismiss,
         title = { Text("Log Fuel Fill-Up") },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = odoInput,
                     onValueChange = { odoInput = it },
@@ -1424,10 +2868,17 @@ private fun FuelFillDialog(
                     Text(
                         text = "Total Paid: Rs %.2f".format(Locale.US, computedTotal),
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary,
+                        color = CockpitPalette.Emerald,
                     )
                 }
-                ToggleRow("Full Tank (for exact full-to-full km/L)", isFullTank) { isFullTank = it }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Full Tank (for exact full-to-full km/L)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(checked = isFullTank, onCheckedChange = { isFullTank = it })
+                }
                 OutlinedTextField(
                     value = notesInput,
                     onValueChange = { notesInput = it },
@@ -1435,9 +2886,7 @@ private fun FuelFillDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                errorMsg?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFCA5A5))
-                }
+                errorMsg?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = CockpitPalette.Coral) }
             }
         },
         confirmButton = {
@@ -1463,556 +2912,174 @@ private fun FuelFillDialog(
                     ),
                 )
                 onDismiss()
-            }) {
-                Text("Save Fill-Up")
-            }
+            }) { Text("Save Fill-Up") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
-@Composable
-private fun EcuDiagnosticsTab(state: AppUiState) {
-    val context = LocalContext.current
-    val t = state.telemetry
-    val scooterName = state.connectedName ?: state.settings.savedName.ifBlank { "2025 Jupiter 125 (U566)" }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.CameraAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("ECU Snapshot & Capture (0x11[17])", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    Text(
-                        text = "TVS clusters reserve 0x11 byte 17 (`captureScreenshot`) to trigger a shareable ride snapshot PNG (`screenshot.png`). Export here anytime or automatically when byte 17 triggers.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF94A3B8),
-                    )
-                    Text(
-                        text = "Capture bit: ${t.captureScreenshotFlag ?: "—"} • ${if (state.lastSnapshotPath != null) "Snapshot saved" else "No snapshot yet"}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF7DD3FC),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            RideForegroundService.sendAction(context, RideForegroundService.ACTION_SAMPLE_ECU)
-                        }) {
-                            Text("Load Sample ECU")
-                        }
-                        Button(onClick = {
-                            val saved = RideSnapshotExporter.saveSnapshot(context, t, scooterName)
-                            if (saved != null) {
-                                RideSnapshotExporter.shareSnapshot(context, saved.second)
-                            }
-                        }) {
-                            Text("Capture & Share")
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            EcuSectionCard(
-                title = "Engine & Fuel Injection (0x10 / 0x18)",
-                rows = listOf(
-                    "Throttle Grip" to (t.throttlePercent?.let { "%.1f %%".format(it) } ?: "—"),
-                    "Engine Load" to (t.engineLoad?.toString() ?: "—"),
-                    "Injection Time" to (t.fuelInjectionTimeUs?.let { "$it us (%.3f ms)".format(t.fuelInjectionTimeMs ?: (it * 0.001)) } ?: "—"),
-                    "Accum. Inj Time" to (t.accumulatedFuelInjectionTime?.toString() ?: "—"),
-                    "Injection Volume" to (t.fuelInjectionVolume?.toString() ?: "—"),
-                    "Engine Temp" to (t.engineTempRaw?.let { "$it raw (${t.engineTempC} °C SAE)" } ?: "—"),
-                    "Intake Air Temp" to (t.intakeAirTempRaw?.let { "$it raw (${t.intakeAirTempC} °C SAE)" } ?: "—"),
-                    "Manifold / Baro" to "${t.manifoldAirPressure ?: "—"} / ${t.barometricPressureRaw ?: "—"}",
-                    "Engine Run Time" to (t.engineRunningTime?.let { "${it}s" } ?: "—"),
-                ),
-            )
-        }
-
-        item {
-            EcuSectionCard(
-                title = "Electrical, Economy & i-Touchstart (0x18 / 0x19)",
-                rows = listOf(
-                    "Battery Voltage" to (t.batteryVoltage?.let { "%.1f V".format(it) } ?: "—"),
-                    "Mode (Eco/Power)" to if (t.isPowerMode) "Power" else "Eco",
-                    "Avg / Top Speed" to "${t.averageSpeedKph ?: "—"} / ${t.topSpeedKph ?: "—"} km/h",
-                    "Avg / Inst FE" to "${t.averageFuelEconomyKmpl ?: "—"} / ${t.instantFuelEconomyKmpl ?: "—"} km/L",
-                    "Distance to Empty" to (t.distanceToEmptyKm?.let { "$it km" } ?: "—"),
-                    "iSS Active (0x11[6])" to if (t.issActive) "Active (Stopped)" else "Inactive",
-                    "iSS Stop Count" to (t.issCount?.toString() ?: "—"),
-                    "iSS Duration Raw" to (t.issDurationRaw?.toString() ?: "—"),
-                    "0-60 Raw / ECU Dist" to "${t.time0To60Raw ?: "—"} / ${t.ecuDistanceTraveled ?: "—"}",
-                ),
-            )
-        }
-
-        item {
-            EcuSectionCard(
-                title = "Fault Codes, Diagnostics & Cluster State (0x11)",
-                rows = listOf(
-                    "MIL Check Engine" to if (t.milCheckEngineOn) "FAULT ON" else "OK (Off)",
-                    "MIL Blink Code" to (t.milBlinkCode?.toString() ?: "—"),
-                    "ISG Blink Code" to (t.isgBlinkCode?.toString() ?: "—"),
-                    "Fuel Sensor Health" to if (t.fuelSensorFailure) "FAILURE" else "OK",
-                    "Service Reminder" to if (t.serviceReminderDue) "DUE" else "OK",
-                    "Diagnostics Byte" to (t.vehicleDiagnosticsRaw?.let { "0x%02X".format(it) } ?: "—"),
-                    "State 1 / State 2" to "${t.vehicleState1 ?: "—"} / ${t.vehicleState2 ?: "—"}",
-                    "Turn Signal / Conn" to "${t.turnIndicatorStatus ?: "—"} / ${t.connectorStatus ?: "—"}",
-                    "Model / SW / Theme" to "${t.vehicleModelId ?: 163} / v${t.speedoSwVersion ?: 1} / T${t.clusterTheme ?: 2}",
-                    "Backlight / BT / OTA" to "${t.backlightIllumination ?: "—"} / ${t.btPairMode ?: "—"} / OTA ${t.otaStatus ?: "—"}",
-                ),
-            )
-        }
-    }
+private fun statusColor(state: ConnectionState): Color = when (state) {
+    ConnectionState.CONNECTED -> CockpitPalette.Emerald
+    ConnectionState.CONNECTING, ConnectionState.SCANNING, ConnectionState.RECONNECTING -> CockpitPalette.Amber
+    ConnectionState.DISCONNECTED -> CockpitPalette.TextMuted
 }
 
 @Composable
-private fun EcuSectionCard(title: String, rows: List<Pair<String, String>>) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            rows.forEachIndexed { index, (label, value) ->
-                if (index > 0) HorizontalDivider(color = Color(0xFF1E293B))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(label, style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
-                    Text(
-                        text = value,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConnectAndPermissionsTab(
-    state: AppUiState,
-    permissionsGranted: Boolean,
-    onRequestPermissions: () -> Unit,
-    onRequestCallPermissions: () -> Unit,
-    onRequestSmsPermission: () -> Unit,
+private fun ActiveCallBannerCard(
+    call: IncomingCallInfo,
+    context: android.content.Context,
 ) {
-    val context = LocalContext.current
+    val avatarBitmap = remember(call.photoPngBytes) {
+        call.photoPngBytes?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    val displayTitle = call.contactName
+        ?.takeIf { it.isNotBlank() }
+        ?: call.phoneNumber.takeIf { it.isNotBlank() }
+        ?: "Incoming Call"
+    val secondaryNumber = call.phoneNumber.takeIf { it.isNotBlank() && it != displayTitle }
+    val appSource = call.appLabel.ifBlank { call.source.ifBlank { "Phone" } }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    CockpitCard(
+        containerColor = if (call.phase == CallPhase.RINGING) CockpitPalette.EmeraldContainer else CockpitPalette.CyanContainer,
+        borderColor = if (call.phase == CallPhase.RINGING) CockpitPalette.Emerald else CockpitPalette.CyanPrimary,
     ) {
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Phone Readiness (Anti-Disconnect)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    PermissionRow(
-                        title = "Bluetooth & Notifications",
-                        granted = permissionsGranted,
-                        actionLabel = "Grant",
-                        onAction = onRequestPermissions,
-                    )
-                    PermissionRow(
-                        title = "Notification Access (Maps, Music, Calls)",
-                        granted = state.notificationAccessEnabled,
-                        actionLabel = "Open Settings",
-                        onAction = {
-                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                        },
-                    )
-                    PermissionRow(
-                        title = "Handlebar Call Control & Caller ID",
-                        granted = state.callControlPermissionGranted,
-                        actionLabel = "Grant",
-                        onAction = onRequestCallPermissions,
-                    )
-                    PermissionRow(
-                        title = "Quick Auto-SMS on Call Reject",
-                        granted = state.sendSmsPermissionGranted,
-                        actionLabel = "Grant",
-                        onAction = onRequestSmsPermission,
-                    )
-                    PermissionRow(
-                        title = "Unrestricted Battery (No Doze Sleep)",
-                        granted = state.batteryUnrestricted,
-                        actionLabel = "Allow",
-                        onAction = {
-                            val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                data = Uri.parse("package:${context.packageName}")
-                            }
-                            context.startActivity(i)
-                        },
-                    )
-                    PermissionRow(
-                        title = "Appear on Top (Gemini over Maps / Lockscreen)",
-                        granted = state.overlayPermissionGranted,
-                        actionLabel = "Allow",
-                        onAction = {
-                            val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
-                                data = Uri.parse("package:${context.packageName}")
-                            }
-                            context.startActivity(i)
-                        },
-                    )
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        PermissionRow(
-                            title = "Full-Screen Alerts (Screen-Off Gemini Wake)",
-                            granted = state.fullScreenIntentGranted,
-                            actionLabel = "Allow",
-                            onAction = {
-                                val i = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                }
-                                runCatching { context.startActivity(i) }
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        if (state.settings.savedAddress.isNotBlank() && state.connectionState != ConnectionState.CONNECTED) {
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = state.settings.savedName.ifBlank { "Saved Scooter" },
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "${state.settings.savedAddress} • ${state.statusNote}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF94A3B8),
-                            )
-                        }
-                        Button(onClick = {
-                            if (!permissionsGranted) {
-                                onRequestPermissions()
-                            } else {
-                                RideForegroundService.sendAction(context, RideForegroundService.ACTION_CONNECT_NOW)
-                            }
-                        }) {
-                            Text("Connect Now")
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Nearby BLE Devices", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Button(
-                    onClick = {
-                        if (!permissionsGranted) {
-                            onRequestPermissions()
-                        } else if (state.connectionState == ConnectionState.SCANNING) {
-                            RideForegroundService.sendAction(context, RideForegroundService.ACTION_STOP_SCAN)
-                        } else {
-                            RideForegroundService.sendAction(context, RideForegroundService.ACTION_SCAN)
-                        }
-                    },
-                ) {
-                    Text(if (state.connectionState == ConnectionState.SCANNING) "Stop Scan" else "Scan Scooter")
-                }
-            }
-        }
-
-        if (state.scannedScooters.isEmpty()) {
-            item {
-                Text(
-                    text = "Turn ignition ON and tap 'Scan Scooter'. Scans unfiltered to detect TVSNT0FHB1790 even without advertised service UUIDs.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF94A3B8),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (avatarBitmap != null) {
+                Image(
+                    bitmap = avatarBitmap,
+                    contentDescription = displayTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(CockpitPalette.OledBlack),
                 )
+            } else {
+                Surface(
+                    modifier = Modifier.size(52.dp),
+                    shape = CircleShape,
+                    color = CockpitPalette.OledBlack,
+                    border = BorderStroke(1.5.dp, CockpitPalette.Emerald),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        val initial = displayTitle.firstOrNull { it.isLetter() }?.uppercaseChar()?.toString()
+                        if (initial != null) {
+                            Text(
+                                text = initial,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = CockpitPalette.Emerald,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = CockpitPalette.Emerald,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (call.phase == CallPhase.RINGING) "INCOMING CALL" else "ACTIVE CALL",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (call.phase == CallPhase.RINGING) CockpitPalette.Emerald else CockpitPalette.CyanPrimary,
+                )
+                Text(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = CockpitPalette.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = listOfNotNull(appSource, secondaryNumber).joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CockpitPalette.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (call.phase == CallPhase.RINGING) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_ACCEPT_CALL) },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.weight(1f),
+                ) { Text("Accept", maxLines = 1) }
+                OutlinedButton(
+                    onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_REJECT_CALL) },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.weight(1f),
+                ) { Text("Decline", maxLines = 1) }
+                OutlinedButton(
+                    onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_REJECT_CALL_SMS) },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.weight(1f),
+                ) { Text("SMS", maxLines = 1) }
             }
         } else {
-            items(state.scannedScooters, key = { it.address }) { dev ->
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = if (dev.matchScore >= 50) Icons.Default.BluetoothConnected else Icons.Default.Bluetooth,
-                                    contentDescription = null,
-                                    tint = if (dev.matchScore >= 50) MaterialTheme.colorScheme.secondary else Color(0xFF94A3B8),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(dev.name, fontWeight = FontWeight.SemiBold)
-                            }
-                            Text(
-                                text = "${dev.address} • ${dev.rssi} dBm" +
-                                    if (dev.matchScore >= 50) " • SmartXonnect Match" else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF94A3B8),
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                RideForegroundService.sendAction(
-                                    context,
-                                    RideForegroundService.ACTION_CONNECT,
-                                    dev.address,
-                                    dev.name,
-                                )
-                            },
-                        ) {
-                            Text("Connect")
-                        }
-                    }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { RideForegroundService.sendAction(context, RideForegroundService.ACTION_CLEAR_CALL) },
+                    colors = ButtonDefaults.buttonColors(containerColor = CockpitPalette.Coral),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.CallEnd, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("End Call")
                 }
             }
         }
     }
 }
 
-@Composable
-private fun ControlsAndLogsTab(state: AppUiState) {
-    val context = LocalContext.current
-    var riderNameInput by remember(state.settings.riderName) { mutableStateOf(state.settings.riderName) }
-    var autoSmsInput by remember(state.settings.quickAutoSmsMessage) { mutableStateOf(state.settings.quickAutoSmsMessage) }
-    var fuelPriceInput by remember(state.settings.fuelPricePerLiter) {
-        mutableStateOf("%.2f".format(Locale.US, state.settings.fuelPricePerLiter))
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Cluster & Bridge Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-
-                    ToggleRow("Auto-reconnect on drop / boot", state.settings.autoReconnect) { v ->
-                        RideStateStore.updateSettings(context) { it.copy(autoReconnect = v) }
-                    }
-                    ToggleRow("Mirror Google Maps / Waze HUD", state.settings.mirrorNavigation) { v ->
-                        RideStateStore.updateSettings(context) { it.copy(mirrorNavigation = v) }
-                    }
-                    ToggleRow("Mirror Music to Cluster (0x60/0x62/0x63)", state.settings.mirrorMusicTextRows) { v ->
-                        RideStateStore.updateSettings(context) { it.copy(mirrorMusicTextRows = v) }
-                    }
-                    ToggleRow("Also Send Album Metadata (0x61)", state.settings.sendExperimentalNativeMedia) { v ->
-                        RideStateStore.updateSettings(context) { it.copy(sendExperimentalNativeMedia = v) }
-                    }
-                    ToggleRow("Route Voice Switch to Gemini (incl. Screen-Off)", state.settings.voiceAssistToGoogleAssistant) { v ->
-                        RideStateStore.updateSettings(context) { it.copy(voiceAssistToGoogleAssistant = v) }
-                    }
-                    ToggleRow("Find My Scooter (buzzer/lights on 0x4A)", state.settings.findMyScooter) { v ->
-                        RideStateStore.updateSettings(context) { it.copy(findMyScooter = v) }
-                    }
-
-                    Spacer(Modifier.height(4.dp))
-                    Text("Cluster Brightness: ${state.settings.brightnessLevel}", style = MaterialTheme.typography.labelMedium)
-                    Slider(
-                        value = state.settings.brightnessLevel.toFloat(),
-                        onValueChange = { raw ->
-                            RideStateStore.updateSettings(context) { it.copy(brightnessLevel = raw.roundToInt().coerceIn(1, 5)) }
-                        },
-                        onValueChangeFinished = {
-                            RideForegroundService.sendAction(context, RideForegroundService.ACTION_APPLY_BRIGHTNESS)
-                        },
-                        valueRange = 1f..5f,
-                        steps = 3,
-                    )
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = riderNameInput,
-                            onValueChange = { if (it.length <= 17) riderNameInput = it },
-                            label = { Text("Cluster Greeting (<=17 chars)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(onClick = {
-                            RideStateStore.updateSettings(context) { it.copy(riderName = riderNameInput) }
-                            RideForegroundService.sendAction(context, RideForegroundService.ACTION_APPLY_GREETING)
-                        }) {
-                            Text("Save")
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Call Control, Quick Auto-SMS & Fuel Cost", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-
-                    ToggleRow("Handlebar Call Accept / Reject (0x10[12])", state.settings.handlebarCallControlEnabled) { v ->
-                        RideStateStore.updateSettings(context) { it.copy(handlebarCallControlEnabled = v) }
-                    }
-                    ToggleRow("Quick Auto-SMS on Switch 3 (Reject + SMS)", state.settings.quickAutoSmsEnabled) { v ->
-                        RideStateStore.updateSettings(context) { it.copy(quickAutoSmsEnabled = v) }
-                    }
-                    ToggleRow("Auto-SMS on Missed Call (if unanswered)", state.settings.autoSmsOnMissedCall) { v ->
-                        RideStateStore.updateSettings(context) { it.copy(autoSmsOnMissedCall = v) }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = autoSmsInput,
-                            onValueChange = { if (it.length <= 140) autoSmsInput = it },
-                            label = { Text("Quick Auto-SMS Reply") },
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(onClick = {
-                            RideStateStore.updateSettings(context) { it.copy(quickAutoSmsMessage = autoSmsInput.trim()) }
-                        }) {
-                            Text("Save")
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = fuelPriceInput,
-                            onValueChange = { fuelPriceInput = it },
-                            label = { Text("Default Petrol Price (Rs/L)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(onClick = {
-                            fuelPriceInput.toDoubleOrNull()?.takeIf { it > 0.0 }?.let { price ->
-                                RideStateStore.updateSettings(context) { it.copy(fuelPricePerLiter = price) }
-                            }
-                        }) {
-                            Text("Save")
-                        }
-                    }
-
-                    Text(
-                        text = "Credits: Handlebar Call Accept/Reject, Quick Auto-SMS, Full-to-Full Fuel Cost/km & Ride Analytics UX inspired by aiyu-ayaan/RideLink (clean-room implementation adapted for JUPITER_U566 with full ECU diagnostics).",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF94A3B8),
-                    )
-                }
-            }
-        }
-
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(8.dp))
-                Text("Live BLE Frame Log (${state.logs.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            }
-        }
-
-        items(state.logs) { entry ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF10192B), RoundedCornerShape(8.dp))
-                    .padding(10.dp),
-            ) {
-                Text(
-                    text = "${entry.formattedTime()} [${entry.direction}] ${entry.summary}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = when (entry.direction) {
-                        "TX" -> Color(0xFF38BDF8)
-                        "RX" -> Color(0xFF34D399)
-                        else -> Color(0xFFFBBF24)
-                    },
-                )
-                if (entry.hex.isNotBlank()) {
-                    Text(
-                        text = entry.hex,
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFCBD5E1),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MetricTile(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.Start) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
-        Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun PermissionRow(
-    title: String,
-    granted: Boolean,
-    actionLabel: String,
-    onAction: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                text = if (granted) "Ready" else "Required",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (granted) Color(0xFF34D399) else Color(0xFFF59E0B),
-            )
-        }
-        if (!granted) {
-            Button(
-                onClick = onAction,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-            ) {
-                Text(actionLabel)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ToggleRow(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-private fun statusColor(state: ConnectionState): Color = when (state) {
-    ConnectionState.CONNECTED -> Color(0xFF34D399)
-    ConnectionState.CONNECTING, ConnectionState.SCANNING, ConnectionState.RECONNECTING -> Color(0xFFF59E0B)
-    ConnectionState.DISCONNECTED -> Color(0xFF94A3B8)
+private fun maneuverIconFor(pictogramId: Int): ImageVector = when (pictogramId) {
+    ManeuverResolver.LEFT, ManeuverResolver.T_JUNCTION_LEFT -> Icons.Default.TurnLeft
+    ManeuverResolver.SHARP_LEFT -> Icons.Default.TurnSharpLeft
+    ManeuverResolver.SLIGHT_LEFT -> Icons.Default.TurnSlightLeft
+    ManeuverResolver.RIGHT, ManeuverResolver.T_JUNCTION_RIGHT -> Icons.Default.TurnRight
+    ManeuverResolver.SHARP_RIGHT -> Icons.Default.TurnSharpRight
+    ManeuverResolver.SLIGHT_RIGHT -> Icons.Default.TurnSlightRight
+    ManeuverResolver.U_TURN_LEFT -> Icons.Default.UTurnLeft
+    ManeuverResolver.U_TURN_RIGHT -> Icons.Default.UTurnRight
+    ManeuverResolver.FORK_LEFT -> Icons.Default.ForkLeft
+    ManeuverResolver.FORK_RIGHT -> Icons.Default.ForkRight
+    ManeuverResolver.MERGE_LEFT, ManeuverResolver.MERGE_RIGHT -> Icons.Default.Merge
+    ManeuverResolver.EXIT_LEFT -> Icons.Default.RampLeft
+    ManeuverResolver.EXIT_RIGHT -> Icons.Default.RampRight
+    ManeuverResolver.ARRIVED -> Icons.Default.Flag
+    ManeuverResolver.ROUNDABOUT_RIGHT, ManeuverResolver.ROUNDABOUT_SLIGHT_RIGHT, ManeuverResolver.ROUNDABOUT_SHARP_RIGHT -> Icons.Default.RoundaboutRight
+    in 65..71 -> Icons.Default.RoundaboutLeft
+    else -> Icons.Default.Straight
 }
 
 private fun formatMetersLabel(meters: Int): String = if (meters >= 1000) {
     "%.1f km".format(Locale.US, meters / 1000.0)
 } else {
     "$meters m"
+}
+
+private fun formatHomeTimestamp(timestampMs: Long): String =
+    SimpleDateFormat("MMM dd, HH:mm", Locale.US).format(Date(timestampMs))
+
+private fun formatMediaDuration(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "%d:%02d".format(Locale.US, min, sec)
 }

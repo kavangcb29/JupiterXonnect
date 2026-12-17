@@ -1,50 +1,81 @@
 package dev.jupiter.xonnect.bridges
 
 import android.app.Notification
-import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.RemoteViews
 import android.widget.TextView
-import androidx.core.os.BundleCompat
+import dev.jupiter.xonnect.calls.CallNotificationExtractor
+import dev.jupiter.xonnect.nav.MapsTurnIconReader
+import dev.jupiter.xonnect.nav.NavIconClassifier
+import dev.jupiter.xonnect.nav.NavNotificationParser
+import dev.jupiter.xonnect.nav.NavRouteTracker
+import dev.jupiter.xonnect.protocol.ClusterMediaCommand
+import dev.jupiter.xonnect.state.MediaControlObserver
 import dev.jupiter.xonnect.state.RideStateStore
 
 /**
- * Captures turn-by-turn navigation notifications (Google Maps, Waze, OsmAnd, Mappls)
- * and wires [MediaSessionTracker] for universal Now Playing info (Apple Music, Spotify, YT Music).
+ * System NotificationListenerService routing notifications cleanly into three independent modules:
+ * 1. Calling (`CallNotificationExtractor` -> `RideStateStore` -> `CallControlManager`)
+ * 2. Navigation (`MapsTurnIconReader` + `NavNotificationParser` + `NavRouteTracker` -> `RideStateStore`)
+ * 3. Music (`MediaSessionTracker`)
  */
 class RideNotificationListener : NotificationListenerService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var mediaTracker: MediaSessionTracker? = null
-    private var pendingClearRunnable: Runnable? = null
-    private var activeNavNotifKey: String? = null
-    private var activeCallNotifKey: String? = null
+    private lateinit var turnIconReader: MapsTurnIconReader
+    private val navRouteTracker = NavRouteTracker()
+    private var pendingNavClear: Runnable? = null
+
+    private var activeNavKey: String? = null
+    private var activeNavPackage: String? = null
+    private var activeCallKey: String? = null
+    private var lastNavRawLogAtMs: Long = 0L
+
+    override fun onCreate() {
+        super.onCreate()
+        turnIconReader = MapsTurnIconReader(applicationContext)
+    }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
         RideStateStore.setNotificationAccessEnabled(true)
-        RideStateStore.log("SYS", "NotificationListener connected (Nav + MediaSession ready)")
+        RideStateStore.log("SYS", "NotificationListener connected (Nav Icons, Calls & Media ready)")
 
         val tracker = mediaTracker ?: MediaSessionTracker(
             applicationContext,
             ComponentName(this, RideNotificationListener::class.java),
         ).also { mediaTracker = it }
+
         val current = runCatching { activeNotifications }.getOrNull()
         tracker.start(current)
+        RideStateStore.setMediaControlObserver(
+            object : MediaControlObserver {
+                override fun dispatchCommand(command: ClusterMediaCommand): Boolean =
+                    tracker.dispatchTransportCommand(command)
+            },
+        )
 
+        // Immediately inspect any live route or ongoing call already sitting in the notification shade.
         current?.forEach { inspectNotification(it) }
     }
 
     override fun onListenerDisconnected() {
+        RideStateStore.setMediaControlObserver(null)
         mediaTracker?.stop()
         RideStateStore.setNotificationAccessEnabled(false)
         RideStateStore.log("SYS", "NotificationListener disconnected")
@@ -60,31 +91,54 @@ class RideNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         sbn ?: return
-        if (sbn.packageName in NavNotificationParser.DEFAULT_NAV_PACKAGES) {
-            if (activeNavNotifKey == null || sbn.key == activeNavNotifKey) {
-                // Google Maps periodically cancels and reposts its ongoing notification (~9-13s).
-                // Debounce by 12 seconds so the cluster HUD does not blink mid-ride, and ignore promo/secondary removals.
-                pendingClearRunnable?.let { handler.removeCallbacks(it) }
-                val r = Runnable {
+        val pkg = sbn.packageName
+
+        if (pkg in NavNotificationParser.DEFAULT_NAV_PACKAGES) {
+            if (activeNavKey == null || sbn.key == activeNavKey) {
+                activeNavKey = null
+                pendingNavClear?.let { handler.removeCallbacks(it) }
+                val clearTask = Runnable {
+                    if (hasLiveNavNotification(activeNavPackage ?: pkg)) {
+                        return@Runnable
+                    }
                     val cur = RideStateStore.state.value.activeNav
-                    if (cur != null && System.currentTimeMillis() - cur.updatedAtMs >= 11_500L) {
-                        activeNavNotifKey = null
+                    if (cur != null && System.currentTimeMillis() - cur.updatedAtMs >= 11_000L) {
+                        activeNavPackage = null
+                        navRouteTracker.reset()
                         RideStateStore.setActiveNav(null)
-                        RideStateStore.log("SYS", "Navigation cleared after route end")
+                        RideStateStore.log("SYS", "Navigation ended")
                     }
                 }
-                pendingClearRunnable = r
-                handler.postDelayed(r, 12_000L)
+                pendingNavClear = clearTask
+                handler.postDelayed(clearTask, 12_000L)
             }
-        } else if (sbn.key == activeCallNotifKey || sbn.notification.category == Notification.CATEGORY_CALL) {
-            if (sbn.key == activeCallNotifKey) activeCallNotifKey = null
-            RideStateStore.dispatchDialerNotificationRemoved()
+        } else if (sbn.key == activeCallKey || sbn.notification.category == Notification.CATEGORY_CALL) {
+            val anotherCallAlive = runCatching { activeNotifications }.getOrNull().orEmpty().any {
+                it.key != sbn.key && it.notification?.category == Notification.CATEGORY_CALL
+            }
+            if (!anotherCallAlive) {
+                activeCallKey = null
+                RideStateStore.dispatchDialerNotificationRemoved()
+            }
         }
+
         mediaTracker?.refreshNow(runCatching { activeNotifications }.getOrNull())
     }
 
     private fun inspectNotification(sbn: StatusBarNotification) {
-        val extras = sbn.notification.extras ?: return
+        // Section 2: Calling
+        val callExtracted = runCatching { CallNotificationExtractor.extract(applicationContext, sbn) }.getOrNull()
+        if (callExtracted != null) {
+            activeCallKey = sbn.key
+            RideStateStore.dispatchDialerNotificationPosted(callExtracted)
+            return
+        }
+
+        // Section 1: Navigation
+        if (sbn.packageName !in NavNotificationParser.DEFAULT_NAV_PACKAGES) return
+        val notif = sbn.notification ?: return
+        val extras = notif.extras ?: return
+
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
@@ -92,188 +146,128 @@ class RideNotificationListener : NotificationListenerService() {
         val infoText = extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()
         val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()
         val titleBig = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
+        val shortCritical = extras.getCharSequence("android.shortCriticalText")?.toString()
         val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
             .orEmpty()
 
-        val callCheck = classifyCallNotification(sbn, title, text ?: bigText, subText)
-        if (callCheck.isIncomingCall) {
-            activeCallNotifKey = sbn.key
-            RideStateStore.dispatchDialerNotificationPosted(
-                title = title,
-                text = text ?: bigText,
-                subText = subText,
-                isExplicitCategoryCall = callCheck.isExplicitCategoryCall,
-                hasCallActions = callCheck.hasCallActions,
-                actions = callCheck.actions,
+        if (isNonRouteMapsNotification(notif, title, text, subText)) return
+
+        val progress = runCatching { extras.getInt(Notification.EXTRA_PROGRESS, -1) }.getOrDefault(-1)
+        val progressMax = runCatching { extras.getInt(Notification.EXTRA_PROGRESS_MAX, -1) }.getOrDefault(-1)
+
+        // Extract turn arrow bitmap (`getLargeIcon()`, `EXTRA_LARGE_ICON`, or `RemoteViews` `ImageView`).
+        val largeIcon = notif.getLargeIcon()
+        @Suppress("DEPRECATION")
+        val legacyLargeBitmap = extras.getParcelable(Notification.EXTRA_LARGE_ICON) as? Bitmap
+
+        val rvData = extractRemoteViewsData(sbn)
+        val fallbackRvBmp = if (largeIcon == null && legacyLargeBitmap == null) rvData.arrowBitmap else null
+        val iconMatch = runCatching {
+            turnIconReader.classify(
+                packageName = sbn.packageName,
+                largeIcon = largeIcon,
+                legacyLargeBitmap = legacyLargeBitmap ?: fallbackRvBmp,
+                smallIcon = notif.smallIcon,
             )
-            return
-        }
+        }.getOrNull()
 
-        if (sbn.packageName !in NavNotificationParser.DEFAULT_NAV_PACKAGES) return
-        if (isNonRouteMapsNotification(sbn, title, text, subText)) return
-
-        val remoteTexts = extractRemoteViewsTexts(sbn)
-        val combinedExtras = buildList {
+        val extraLines = buildList {
             if (!titleBig.isNullOrBlank()) add(titleBig)
             if (!infoText.isNullOrBlank()) add(infoText)
             if (!summaryText.isNullOrBlank()) add(summaryText)
+            if (!shortCritical.isNullOrBlank()) add(shortCritical)
             addAll(textLines)
-            addAll(remoteTexts)
-        }
-        val rawSub = subText ?: infoText ?: summaryText
-        val synthSub = synthesizeSplitSummary(combinedExtras)
-        val effectiveSubText = when {
-            rawSub.isNullOrBlank() -> synthSub
-            synthSub != null &&
-                NavNotificationParser.extractEtaMinutes(rawSub) != null &&
-                !Regex("""\d+(?:\.\d+)?\s*(?:km|kms|m|mi|ft)\b""", RegexOption.IGNORE_CASE).containsMatchIn(rawSub) &&
-                Regex("""\d+(?:\.\d+)?\s*(?:km|kms|m|mi|ft)\b""", RegexOption.IGNORE_CASE).containsMatchIn(synthSub) -> synthSub
-            else -> rawSub
-        }
+            addAll(rvData.texts)
+        }.distinct()
+
+        val effectiveSub = listOfNotNull(
+            subText?.takeIf { it.isNotBlank() },
+            infoText?.takeIf { it.isNotBlank() },
+            summaryText?.takeIf { it.isNotBlank() },
+            shortCritical?.takeIf { it.isNotBlank() },
+        ).firstOrNull()
+
+        val isCountDown = extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false)
+        val countdownWhenMs = if (isCountDown && notif.`when` > 0L) notif.`when` else null
 
         val parsed = NavNotificationParser.parse(
             packageName = sbn.packageName,
             title = title,
             text = text,
             bigText = bigText,
-            subText = effectiveSubText,
-            extraLines = combinedExtras,
+            subText = effectiveSub,
+            extraLines = extraLines,
             previousStep = RideStateStore.state.value.activeNav,
-        ) ?: return
+            countdownWhenMs = countdownWhenMs,
+            iconPictogramId = iconMatch?.pictogramId,
+            iconSource = iconMatch?.source.orEmpty(),
+            progress = progress,
+            progressMax = progressMax,
+        )
 
-        activeNavNotifKey = sbn.key
-        pendingClearRunnable?.let { handler.removeCallbacks(it) }
-        pendingClearRunnable = null
+        val step = navRouteTracker.update(
+            parsed = parsed,
+            progress = progress,
+            progressMax = progressMax,
+            hasTurnIcon = (largeIcon != null || legacyLargeBitmap != null || fallbackRvBmp != null),
+        )
+
+        val nowMs = System.currentTimeMillis()
         val prev = RideStateStore.state.value.activeNav
+        if ((step == null || prev == null || step.remainingMeters <= 0) && nowMs - lastNavRawLogAtMs >= 6_000L) {
+            lastNavRawLogAtMs = nowMs
+            RideStateStore.log(
+                "SYS",
+                "Nav raw (${sbn.packageName}): title='${title.orEmpty()}' text='${text.orEmpty()}' sub='${effectiveSub.orEmpty()}' prog=$progress/$progressMax icon=${iconMatch?.detail ?: "none"} (${turnIconReader.templateCount} tpl)",
+            )
+        }
+        step ?: return
+
+        activeNavKey = sbn.key
+        activeNavPackage = sbn.packageName
+        pendingNavClear?.let { handler.removeCallbacks(it) }
+        pendingNavClear = null
+
         if (prev == null ||
-            prev.distanceToTurnMeters != parsed.distanceToTurnMeters ||
-            prev.remainingMeters != parsed.remainingMeters ||
-            prev.etaMinutes != parsed.etaMinutes ||
-            prev.pictogramId != parsed.pictogramId ||
-            prev.clusterLine != parsed.clusterLine
+            prev.distanceToTurnMeters != step.distanceToTurnMeters ||
+            prev.remainingMeters != step.remainingMeters ||
+            prev.etaMinutes != step.etaMinutes ||
+            prev.pictogramId != step.pictogramId ||
+            prev.clusterLine != step.clusterLine
         ) {
             RideStateStore.log(
                 "SYS",
-                "Nav parsed: turn=${parsed.distanceToTurnMeters}m, rem=${parsed.remainingMeters}m, eta=${parsed.etaMinutes}m, picto=${parsed.pictogramId} [${parsed.clusterLine}]",
+                "Nav step [${step.maneuverSource}]: turn=${step.distanceToTurnMeters}m total=${step.remainingMeters}m eta=${step.etaMinutes}m picto=${step.pictogramId} '${step.clusterLine}'",
             )
         }
-        RideStateStore.setActiveNav(parsed)
+        RideStateStore.setActiveNav(step)
     }
 
-    @Suppress("DEPRECATION")
-    private fun extractRemoteViewsTexts(sbn: StatusBarNotification): List<String> = runCatching {
-        val out = mutableListOf<String>()
-        val notif = sbn.notification ?: return emptyList()
-        val pkgCtx = runCatching {
-            createPackageContext(sbn.packageName, Context.CONTEXT_IGNORE_SECURITY)
-        }.getOrDefault(applicationContext)
-
-        val views = listOfNotNull(notif.bigContentView, notif.contentView)
-        for (rv: RemoteViews in views) {
-            runCatching {
-                val root = rv.apply(pkgCtx, FrameLayout(pkgCtx))
-                collectTextViews(root, out)
-            }
+    private fun hasLiveNavNotification(pkg: String): Boolean = runCatching {
+        activeNotifications.orEmpty().any { sbn ->
+            if (sbn.packageName != pkg) return@any false
+            val n = sbn.notification ?: return@any false
+            val extras = n.extras ?: return@any false
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+            !isNonRouteMapsNotification(n, title, text, subText)
         }
-        out.distinct()
-    }.getOrDefault(emptyList())
-
-    private fun collectTextViews(view: View, out: MutableList<String>) {
-        if (view.visibility != View.VISIBLE) return
-        if (view is TextView) {
-            val s = view.text?.toString()?.trim()
-            if (!s.isNullOrBlank() && (s.length > 1 || s[0].isLetterOrDigit())) out += s
-        } else if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                collectTextViews(view.getChildAt(i), out)
-            }
-        }
-    }
-
-    private data class CallNotifCheck(
-        val isIncomingCall: Boolean,
-        val isExplicitCategoryCall: Boolean,
-        val hasCallActions: Boolean,
-        val actions: CallNotificationActions,
-    )
-
-    private fun extractCallActions(notif: Notification): CallNotificationActions {
-        val extras = notif.extras
-        var answer = extras?.let {
-            BundleCompat.getParcelable(it, Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)
-        }
-        var decline = extras?.let {
-            BundleCompat.getParcelable(it, Notification.EXTRA_DECLINE_INTENT, PendingIntent::class.java)
-        }
-        var hangUp = extras?.let {
-            BundleCompat.getParcelable(it, Notification.EXTRA_HANG_UP_INTENT, PendingIntent::class.java)
-        }
-
-        notif.actions?.forEach { action ->
-            val label = action.title?.toString()?.trim()?.lowercase().orEmpty()
-            val intent = action.actionIntent ?: return@forEach
-            when {
-                answer == null && ("answer" in label || "accept" in label || "pick" in label) ->
-                    answer = intent
-                decline == null && ("decline" in label || "reject" in label || "dismiss" in label) ->
-                    decline = intent
-                hangUp == null && ("hang up" in label || "hangup" in label || "end call" in label || label == "end") ->
-                    hangUp = intent
-            }
-        }
-        return CallNotificationActions(
-            answerIntent = answer,
-            declineIntent = decline,
-            hangUpIntent = hangUp,
-        )
-    }
-
-    private fun classifyCallNotification(
-        sbn: StatusBarNotification,
-        title: String?,
-        text: String?,
-        subText: String?,
-    ): CallNotifCheck {
-        val notif = sbn.notification
-        val isExplicitCategoryCall = notif.category == Notification.CATEGORY_CALL
-        val actions = extractCallActions(notif)
-        val hasCallActions = actions.hasAny()
-        val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
-        val ok = CallAndSmsManager.isIncomingCallNotification(
-            packageName = sbn.packageName,
-            category = notif.category,
-            channelId = notif.channelId,
-            isOngoing = isOngoing,
-            hasFullScreenIntent = notif.fullScreenIntent != null,
-            hasCallActions = hasCallActions,
-            title = title,
-            text = text,
-            subText = subText,
-        )
-        return CallNotifCheck(
-            isIncomingCall = ok,
-            isExplicitCategoryCall = isExplicitCategoryCall,
-            hasCallActions = hasCallActions,
-            actions = actions,
-        )
-    }
+    }.getOrDefault(false)
 
     private fun isNonRouteMapsNotification(
-        sbn: StatusBarNotification,
+        notif: Notification,
         title: String?,
         text: String?,
         subText: String?,
     ): Boolean {
-        val notif = sbn.notification
         if ((notif.flags and Notification.FLAG_ONGOING_EVENT) == 0 &&
             notif.category != Notification.CATEGORY_NAVIGATION
         ) {
             return true
         }
-        val combined = listOfNotNull(title, text, subText, notif.channelId)
-            .joinToString(" ")
-            .lowercase()
+        val combined = listOfNotNull(title, text, subText, notif.channelId).joinToString(" ").lowercase()
         return listOf(
             "offline maps",
             "downloading",
@@ -285,26 +279,75 @@ class RideNotificationListener : NotificationListenerService() {
         ).any { it in combined }
     }
 
-    /**
-     * When Google Maps splits ETA ("14 min") and total trip distance ("4.6 km") into separate
-     * RemoteViews TextViews while notification subText is empty, join them so NavNotificationParser
-     * keeps total distance separate from next-turn distance.
-     */
-    private fun synthesizeSplitSummary(lines: List<String>): String? {
-        val etaLine = lines.firstOrNull { line ->
-            val clean = line.replace('\u00A0', ' ').replace('\u202F', ' ').trim().lowercase()
-            clean.matches(Regex("""^(?:about\s+)?(?:\d+\s*(?:h|hr|hrs|hour|hours)\s*)?\d+\s*(?:min|mins|minute|minutes)(?:\s*·.*)?$""")) ||
-                clean.endsWith(" eta")
-        } ?: return null
-        val etaIdx = lines.indexOf(etaLine)
-        val distRegex = Regex("""^\d+(?:[.,]\d+)?\s*(?:km|m|mi|ft)$""", RegexOption.IGNORE_CASE)
-        val adjacentDist = listOfNotNull(
-            lines.getOrNull(etaIdx + 1),
-            lines.getOrNull(etaIdx - 1),
-        ).firstOrNull { cand ->
-            cand.replace('\u00A0', ' ').replace('\u202F', ' ').trim().matches(distRegex)
-        } ?: return etaLine
-        return "$etaLine · $adjacentDist"
+    private data class RemoteViewsData(
+        val texts: List<String> = emptyList(),
+        val arrowBitmap: Bitmap? = null,
+    )
+
+    @Suppress("DEPRECATION")
+    private fun extractRemoteViewsData(sbn: StatusBarNotification): RemoteViewsData = runCatching {
+        val notif = sbn.notification ?: return RemoteViewsData()
+        val pkgCtx = runCatching {
+            createPackageContext(sbn.packageName, Context.CONTEXT_IGNORE_SECURITY)
+        }.getOrDefault(applicationContext)
+        val themedPkgCtx = ContextThemeWrapper(pkgCtx, android.R.style.Theme_DeviceDefault_DayNight)
+
+        val texts = mutableListOf<String>()
+        var foundBitmap: Bitmap? = null
+        val views = listOfNotNull(notif.bigContentView, notif.contentView, notif.headsUpContentView)
+        for (rv: RemoteViews in views) {
+            for (ctx in listOf(themedPkgCtx, pkgCtx, applicationContext)) {
+                val ok = runCatching {
+                    val root = rv.apply(ctx, FrameLayout(ctx))
+                    collectRemoteViews(root, texts) { bmp ->
+                        if (foundBitmap == null) foundBitmap = bmp
+                    }
+                    true
+                }.getOrDefault(false)
+                if (ok) break
+            }
+        }
+        RemoteViewsData(texts = texts.distinct(), arrowBitmap = foundBitmap)
+    }.getOrDefault(RemoteViewsData())
+
+    private fun collectRemoteViews(
+        view: View,
+        outTexts: MutableList<String>,
+        onBitmap: (Bitmap) -> Unit,
+    ) {
+        if (view.visibility != View.VISIBLE) return
+        when (view) {
+            is TextView -> {
+                val s = view.text?.toString()?.trim()
+                if (!s.isNullOrBlank() && (s.length > 1 || s[0].isLetterOrDigit())) {
+                    outTexts += s
+                } else {
+                    val cd = view.contentDescription?.toString()?.trim()
+                    if (!cd.isNullOrBlank() && cd.any { it.isDigit() }) outTexts += cd
+                }
+            }
+            is ImageView -> {
+                val w = view.width.takeIf { it > 0 } ?: view.drawable?.intrinsicWidth ?: 0
+                val h = view.height.takeIf { it > 0 } ?: view.drawable?.intrinsicHeight ?: 0
+                if (w >= 32 && h >= 32 && view.drawable != null) {
+                    val d = view.drawable
+                    val bmp = (d as? BitmapDrawable)?.bitmap ?: runCatching {
+                        Bitmap.createBitmap(w.coerceAtMost(160), h.coerceAtMost(160), Bitmap.Config.ARGB_8888).also {
+                            d.setBounds(0, 0, it.width, it.height)
+                            d.draw(Canvas(it))
+                        }
+                    }.getOrNull()
+                    if (bmp != null) onBitmap(bmp)
+                }
+            }
+            else -> {
+                if (view is ViewGroup) {
+                    for (i in 0 until view.childCount) {
+                        collectRemoteViews(view.getChildAt(i), outTexts, onBitmap)
+                    }
+                }
+            }
+        }
     }
 
     companion object {

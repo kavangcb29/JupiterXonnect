@@ -95,10 +95,10 @@ In TVS Connect v8.14.3 (`N360ClusterDataReceiver.captureScreenshot()` and `N251C
 | Command | Frame | Payload / Notes |
 | --- | --- | --- |
 | Keepalive + Time + Overspeed + Find Me | `0x5B 0x4A ... 0xFF` | Byte 2 = `(signal << 4) \| iceBattery(0..5)`, byte 3 = overspeed (`120`), bytes 6..9 = 12h clock+AM/PM, byte 17 = Find-Me (`1`), byte 18 = `0x00` padding (no checksum on `JUPITER_U566`), byte 19 = `0xFF` |
-| Nav Control | `0x5A 0x4E ... 0xFF` | Big-endian turn dist (`2..3`), ETA (`4..5`), remaining (`6..8`), pictogram (`9`), rows (`10`), active (`11`); no checksum |
-| Nav Text | `0x5B 0x4F <17B> 0xFF` | Sanitized UTF-8, `0x00`-padded, no checksum |
-| Music / Media Text Rows | `0x5B 0x62` / `0x5B 0x63` | 17-byte `0x00`-padded UTF-8 track title (`0x62`) & artist (`0x63`), trailing `0xFF` (`0x5B 0x4C` also available as legacy text row 1) |
-| Music Play/Pause & Album | `0x5B 0x60` / `0x5B 0x61` / `0x5B 0x65` | `0x60` sets `b[3]` (`0` play, `1` pause, `4` stop) & `b[7]` stream volume `0..100`; `0x61` album (`[0x5B, 0x61, <=17B 0x00-padded, 0xFF]`); `0x65` Raider artist |
+| Nav Control | `0x5A 0x4E ... 0xFF` | Big-endian turn dist (`2..3`), ETA (`4..5`), remaining (`6..8`), pictogram (`9`), rows (`10`), active (`11`); no checksum; refreshed <= 1.5s to stay under cluster watchdog |
+| Nav Text | `0x5B 0x4F <17B> 0xFF` | Sanitized UTF-8, `0x00`-padded, no checksum (`180 ms` before `0x5A 0x4E`) |
+| Music / Media Text Rows | `0x5B 0x62` / `0x5B 0x63` | 16-byte `0x00`-padded UTF-8 track title (`0x62`) & artist (`0x63`) + byte-18 checksum + `0xFF`; held when Nav/Calling is active |
+| Music Play/Pause, Volume & Album | `0x5B 0x60` / `0x5B 0x61` / `0x5B 0x65` | `0x60` (`cksum` at `b[18]`): `b[3]` (`0` play, `1` pause, `4` stop), `b[7]` volume `0..100`, optional U577 progress (`b[4]=0x01, [5..6]=curMin:Sec, [12..13]=totMin:Sec`); `0x61` album (16B + `cksum`) |
 | Cluster Greeting | `0x5B 0x52 <17B> 0xFF` | Rider welcome string |
 | Caller ID (`JUPITER_U566` + legacy) | `0x5B 0x43 ... 0xFF` | Single 20-byte sanitized display frame (empty clears banner); 21-byte 3-packet (`0x01`/`0x03`/`0x02`) legacy builder also included |
 | Cluster Brightness | `0x5A 0xF1 ... 0xFF` | Theme-2 `JUPITER_U566`: levels `1..5` -> `0x60, 0x70, 0x80, 0x90, 0xA0` at byte 2, byte 3 = `7`, date at bytes 9..11, `[12]=1, [13]=1`; only sent on user adjustment |
