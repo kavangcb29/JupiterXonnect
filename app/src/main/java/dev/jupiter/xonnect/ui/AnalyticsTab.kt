@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.jupiter.xonnect.data.AnalyticsPeriod
 import dev.jupiter.xonnect.data.RideChartAnalyzer
@@ -297,15 +298,17 @@ fun AnalyticsTab(state: AppUiState) {
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(bucket.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                                     Text(
                                         text = "${bucket.rideCount} ride(s) • ${bucket.issStops} iSS • Max ${bucket.topSpeedKph.roundToInt()} km/h",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = CockpitPalette.TextMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
