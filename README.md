@@ -20,6 +20,19 @@ Just your phone, a clean OLED cockpit, and direct Bluetooth access to your scoot
 
 ---
 
+## About This Project
+
+> **Why build a replacement companion app?**<br/>
+> The stock OEM app locks basic ride stats behind account logins and cloud servers while missing real ECU engine data, multi-app music support, and reliable long-term fuel logs. **JupiterXonnect** talks straight from your Android phone to the scooter's dashboard over Bluetooth Low Energy — nothing leaves your phone unless you enable your own personal Google Drive backup.
+
+### What Happens When You Ride *(Plain-English Flow)*
+1. **Turn the key on** — Your phone wakes from zero-battery-drain standby and connects to `TVSNT0FHB1790` / `TVSHD0FHB1790` in ~30 ms.
+2. **Keep your eyes on the road** — Google Maps turns (`LFT<- 500M` + ETA), ringing WhatsApp/cellular Caller IDs, and music controls mirror straight to your scooter's screen and handlebar switch.
+3. **Every ride is saved automatically** — Speed, RPM, throttle, engine/intake temperatures, idle-stops (iSS), and fuel-injection mileage (`km/L` & `₹/km`) log once per second into a local database.
+4. **Stay protected when parked or upgrading** — Syncs your `Jupiter` Fuelio CSV logs and backs up rides, trips CSVs, and settings straight to your own Google Drive automatically after each ride.
+
+---
+
 ## What Stands Out
 
 ### **1. Direct Scooter Link — Zero Standby Drain**
@@ -70,6 +83,22 @@ flowchart LR
 - **Era 5 (`v0.5.0`):** Built the **3-Layer Google Drive Auto-Backup** (`drive.file` + `WorkManager`), PC safety scripts, and content-first `"Jupiter"` Fuelio CSV-only sync.
 
 ---
+
+<details>
+<summary><b>Technical Specifications &amp; BLE Stack (<code>JUPITER_U566</code>)</b></summary>
+
+<br/>
+
+| Layer | Specification |
+| --- | --- |
+| **Target Scooter** | **2025 TVS Jupiter 125 SmartXonnect** (`JUPITER_U566`, `vehicleId=22`, `vehicleModel=163`, `theme=2`, `speedoSWVersion=1`, BLE name `TVSNT0FHB1790` / `TVSHD0FHB1790`) |
+| **GATT Transport** | Service `5456534d-5647-5341-5342-454e544f5251` · Write `00005352-...` (`WRITE_TYPE_NO_RESPONSE`) · Notify `00005354-...` (`CCCD 0x2902`) · `MTU 515` · Serialized `writeMutex` + `clusterFrameLock` |
+| **Inbound Telemetry (`6.6–15.1 Hz`)** | `0x10` (Speed, ODO `/10`, Trip F `/10`, RPM, Fuel/Reserve, Throttle `0.5%`, Mode, Switches `1..4`) · `0x11` (MIL/ISG fault blinks, iSS flag, `b[17]` Capture Snapshot) · `0x18` (MAP, Baro, SAE `-40°C` Engine/Intake temp, Inj us, Battery V) · `0x19` (`AFE`, `IFE`, `DTE`, `issCount`) · `0x6B` Media Keys · `0x9AF2` Detect-only |
+| **Outbound Frames (`20B`)** | `0x5B 0x4A` (`2s` keepalive + clock + overspeed + cell/battery/temp) · `0x5B 0x4F` + `0x5A 0x4E` (`1.5s` Nav HUD, `rows=1`) · `0x5B 0x43` (`500 ms` Caller ID) · `0x5B 0x60..0x63` (Music state, U577 progress, album/title/artist) · `0x5B 0x5C/0x5D` (Opt-in Open-Meteo city/weather) · `0x5B 0x73` (Calibration) |
+| **Android & Power** | Android 12+ (`minSdk 31`, `targetSdk 35`), Jetpack Compose Material 3 Dark OLED UI, `connectedDevice` Foreground Service, `BluetoothLeScanFilter` + `CompanionDeviceManager` zero-wakelock parked standby, `RideNotificationListener` + `TelecomManager` |
+| **Storage, Cloud & Tests** | SQLite `jupiter_xonnect.db` (v4, unlimited history) + `1 Hz` CSV logs, Android Auto Backup (`allowBackup="true"`, `<cloud-backup>` < 25 MB), **Google Drive REST API v3** (`drive.file`, fixed-length multipart streaming + `WorkManager`), **85/85 JVM unit tests** across 12 suites |
+
+</details>
 
 <details>
 <summary><b>Handlebar Switch Quick Map &amp; Real-World Timing (<code>0x10[12]</code>)</b></summary>
