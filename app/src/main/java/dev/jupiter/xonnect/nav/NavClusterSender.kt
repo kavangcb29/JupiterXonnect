@@ -44,7 +44,8 @@ class NavClusterSender(
         }
 
         val lineText = JupiterTextSanitizer.rollingWindow(compressed, 17, navTickIndex)
-        val rowCount = if (step.instructionText.length > 17 || compressed.length > 17) 2 else 1
+        // Lock rows=1 (proven on TVSRideCompanion / ntorq-console captures to prevent page-flip fight & 0x50 confusion).
+        val rowCount = 1
         val effectiveRemaining = if (step.remainingMeters > 0) step.remainingMeters else step.distanceToTurnMeters
         val signature = "$lineText|${step.distanceToTurnMeters}|${step.etaMinutes}|$effectiveRemaining|${step.pictogramId}|$rowCount"
 

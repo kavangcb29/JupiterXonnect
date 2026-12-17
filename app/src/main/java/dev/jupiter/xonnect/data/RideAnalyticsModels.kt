@@ -268,15 +268,19 @@ class RefuelJumpDetector {
     private var lastPromptedBars: Int? = null
     private var highConfirmCount = 0
 
-    fun observe(fuelBars: Int?, speedKph: Int?): Pair<Int, Int>? {
+    fun observe(fuelBars: Int?, speedKph: Int?, isKeyOff: Boolean = false): Pair<Int, Int>? {
+        if (isKeyOff) {
+            highConfirmCount = 0
+            return null
+        }
         val bars = fuelBars ?: return null
         val curBase = baselineBars
         if (curBase == null) {
-            baselineBars = bars
+            if (bars > 0) baselineBars = bars
             return null
         }
         if (bars < curBase) {
-            baselineBars = bars
+            if (bars > 0) baselineBars = bars
             highConfirmCount = 0
             return null
         }
@@ -409,24 +413,37 @@ class ActiveRideAccumulator(
 
     fun onTelemetry(state: JupiterTelemetryState, dataId: Int, nowMs: Long = System.currentTimeMillis()) {
         val batt = state.batteryVoltage
-        val isKeyOffDecay = batt != null && batt < 9.0 && (state.engineRpm ?: 0) == 0 && (state.speedKph ?: 0) == 0
-        sampleCount++
+        val isKeyOffDecay = (batt != null && batt < 9.0 && (state.engineRpm ?: 0) == 0 && (state.speedKph ?: 0) == 0) ||
+            (state.ignitionOn == false && (state.engineRpm ?: 0) == 0 && (state.speedKph ?: 0) == 0)
         if (!isKeyOffDecay) {
+            sampleCount++
             lastFrameAtMs = nowMs
         }
 
         if (dataId == 0x10) {
-            state.odometerKm?.let { odo ->
-                if (startOdoKm == null) startOdoKm = odo
-                endOdoKm = odo
-            }
-            state.tripFKm?.let { tf ->
-                if (startTripFKm == null) startTripFKm = tf
-                endTripFKm = tf
-            }
-            state.fuelBars?.let { fb ->
-                if (startFuelBars == null) startFuelBars = fb
-                endFuelBars = fb
+            if (!isKeyOffDecay) {
+                state.odometerKm?.takeIf { it > 0.0 }?.let { odo ->
+                    val curEnd = endOdoKm
+                    val plausibleJump = curEnd == null || kotlin.math.abs(odo - curEnd) <= 25.0
+                    if (plausibleJump) {
+                        if (startOdoKm == null) startOdoKm = odo
+                        endOdoKm = odo
+                    }
+                }
+                state.tripFKm?.takeIf { it >= 0.0 }?.let { tf ->
+                    val curEndTf = endTripFKm
+                    val plausibleTf = curEndTf == null || kotlin.math.abs(tf - curEndTf) <= 25.0
+                    if (plausibleTf) {
+                        if (startTripFKm == null) startTripFKm = tf
+                        endTripFKm = tf
+                    }
+                }
+                state.fuelBars?.takeIf { it in 0..15 }?.let { fb ->
+                    if (fb > 0 || startFuelBars != null) {
+                        if (startFuelBars == null) startFuelBars = fb
+                        endFuelBars = fb
+                    }
+                }
             }
             if (!isKeyOffDecay) {
                 state.speedKph?.let { spd ->
@@ -574,7 +591,7 @@ class ActiveRideAccumulator(
             }
         }
 
-        if (dataId == 0x19) {
+        if (dataId == 0x19 && !isKeyOffDecay) {
             state.distanceToEmptyKm?.let { dte ->
                 if (startDteKm == null) startDteKm = dte
                 endDteKm = dte

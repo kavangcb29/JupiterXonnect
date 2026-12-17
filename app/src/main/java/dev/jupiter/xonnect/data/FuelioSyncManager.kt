@@ -5,8 +5,12 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import dev.jupiter.xonnect.ble.ScooterButtonMode
 import dev.jupiter.xonnect.protocol.JupiterTelemetryState
+import dev.jupiter.xonnect.state.BridgeSettings
 import dev.jupiter.xonnect.state.RideStateStore
+import dev.jupiter.xonnect.voice.VoiceAssistantTarget
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -14,6 +18,7 @@ import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -27,12 +32,25 @@ data class FuelioSyncReport(
     val photosCopied: Int,
     val photosMatched: Int,
     val ridesImported: Int = 0,
+    val skippedOtherCsvs: Int = 0,
 ) {
     fun summaryLine(): String {
         val ridePart = if (ridesImported > 0) " • +$ridesImported rides" else ""
-        return "Synced $csvFilesParsed CSV ($rowsFound rows: +$inserted new, $updated updated)$ridePart • $photosCopied photos ($photosMatched matched)"
+        val skipPart = if (skippedOtherCsvs > 0) " • skipped $skippedOtherCsvs non-Jupiter" else ""
+        val photoPart = if (photosCopied > 0 || photosMatched > 0) " • $photosCopied photos ($photosMatched matched)" else ""
+        if (csvFilesParsed == 0 && skippedOtherCsvs > 0 && ridesImported == 0) {
+            return "No Jupiter CSV matched (skipped $skippedOtherCsvs non-Jupiter CSV)"
+        }
+        return "Synced $csvFilesParsed CSV ($rowsFound rows: +$inserted new, $updated updated)$skipPart$ridePart$photoPart"
     }
 }
+
+internal data class FuelioCsvParseResult(
+    val entries: List<FuelFillEntry>,
+    val matchedJupiterVehicle: Boolean,
+    val hasFuelLogData: Boolean,
+    val detectedVehicleLabel: String? = null,
+)
 
 /**
  * Bidirectional sync engine for Fuelio CSV backups (`## Vehicle` / `## Log`), receipt/trip photos,
@@ -51,15 +69,37 @@ object FuelioSyncManager {
     fun importFromCsvUri(context: Context, csvUri: Uri): FuelioSyncReport {
         val text = context.contentResolver.openInputStream(csvUri)?.bufferedReader()?.use { it.readText() }
             ?: error("Could not open CSV file")
-        val entries = parseFuelioCsv(
+        val fileName = queryDisplayName(context, csvUri)
+            ?: csvUri.lastPathSegment?.substringAfterLast('/')
+            ?: ""
+        val parsed = parseFuelioCsvFiltered(
             csvText = text,
             defaultPricePerLiter = RideStateStore.state.value.settings.fuelPricePerLiter,
+            fileNameHint = fileName,
+            requireJupiterVehicle = true,
         )
+        if (!parsed.matchedJupiterVehicle) {
+            val report = FuelioSyncReport(
+                csvFilesParsed = 0,
+                rowsFound = 0,
+                inserted = 0,
+                updated = 0,
+                photosCopied = 0,
+                photosMatched = 0,
+                skippedOtherCsvs = if (parsed.hasFuelLogData) 1 else 0,
+            )
+            RideStateStore.log(
+                "SYS",
+                "Fuelio CSV skipped ($fileName / vehicle=${parsed.detectedVehicleLabel ?: "unknown"}): does not match 'Jupiter'",
+            )
+            return report
+        }
         val db = RideStateStore.ensureDatabase(context)
-        val (ins, upd, _) = db.mergeFuelEntries(entries)
+        val entriesNoPhotos = parsed.entries.map { it.copy(photoPaths = emptyList()) }
+        val (ins, upd, _) = db.mergeFuelEntries(entriesNoPhotos)
         val report = FuelioSyncReport(
             csvFilesParsed = 1,
-            rowsFound = entries.size,
+            rowsFound = entriesNoPhotos.size,
             inserted = ins,
             updated = upd,
             photosCopied = 0,
@@ -72,115 +112,81 @@ object FuelioSyncManager {
     fun importFromFolderTreeUri(context: Context, treeUri: Uri): FuelioSyncReport {
         val docs = collectTreeFiles(context, treeUri)
         val csvDocs = docs.filter { it.name.endsWith(".csv", ignoreCase = true) }
-        val imageDocs = docs.filter { doc ->
-            val ext = doc.name.substringAfterLast('.', "").lowercase()
-            ext in IMAGE_EXTENSIONS || doc.mimeType.startsWith("image/")
-        }
         val report = importUrisInternal(
             context = context,
-            csvUris = csvDocs.map { it.uri },
-            imageItems = imageDocs.map { it.name to it.uri },
+            csvItems = csvDocs.map { it.name to it.uri },
         )
         RideStateStore.log("SYS", "Fuelio folder sync: ${report.summaryLine()}")
         return report
     }
 
     /**
-     * Imports a user-selected batch of Fuelio CSVs and/or receipt photos (`OpenMultipleDocuments`),
-     * bypassing Android Google Drive's broken `OpenDocumentTree` folder traversal.
+     * Imports user-selected Fuelio CSV log files (`OpenMultipleDocuments`),
+     * bypassing Android Google Drive's `OpenDocumentTree` folder traversal.
+     * Receipt photos are intentionally ignored so only fueling & cost logs sync.
      */
     fun importFromMultipleUris(context: Context, uris: List<Uri>): FuelioSyncReport {
-        val csvUris = mutableListOf<Uri>()
-        val imageItems = mutableListOf<Pair<String, Uri>>()
+        val csvItems = mutableListOf<Pair<String, Uri>>()
         for (uri in uris) {
             val name = queryDisplayName(context, uri)
                 ?: uri.lastPathSegment?.substringAfterLast('/')
                 ?: "file_${System.currentTimeMillis()}"
             val mime = context.contentResolver.getType(uri).orEmpty()
-            val ext = name.substringAfterLast('.', "").lowercase()
-            when {
-                name.endsWith(".csv", ignoreCase = true) || mime.contains("csv", ignoreCase = true) -> csvUris += uri
-                ext in IMAGE_EXTENSIONS || mime.startsWith("image/") -> imageItems += (name to uri)
+            if (name.endsWith(".csv", ignoreCase = true) || mime.contains("csv", ignoreCase = true)) {
+                csvItems += (name to uri)
             }
         }
-        val report = importUrisInternal(context, csvUris, imageItems)
+        val report = importUrisInternal(context, csvItems)
         RideStateStore.log("SYS", "Fuelio multi-file sync: ${report.summaryLine()}")
         return report
     }
 
     private fun importUrisInternal(
         context: Context,
-        csvUris: List<Uri>,
-        imageItems: List<Pair<String, Uri>>,
+        csvItems: List<Pair<String, Uri>>,
     ): FuelioSyncReport {
-        val copiedPhotosByName = linkedMapOf<String, String>()
-        var photosCopied = 0
-        val outDir = photoStorageDir(context)
-        for ((name, uri) in imageItems) {
-            val safeName = name.ifBlank { "photo_${System.currentTimeMillis()}.jpg" }
-                .replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val dest = File(outDir, safeName)
-            val ok = runCatching {
-                if (!dest.exists() || dest.length() == 0L) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        dest.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    photosCopied++
-                }
-                true
-            }.getOrDefault(false)
-            if (ok && dest.exists()) {
-                copiedPhotosByName[name.lowercase()] = dest.absolutePath
-                copiedPhotosByName[safeName.lowercase()] = dest.absolutePath
-            }
-        }
-
         val defaultPrice = RideStateStore.state.value.settings.fuelPricePerLiter
         val allEntries = mutableListOf<FuelFillEntry>()
-        for (csvUri in csvUris) {
+        var parsedCsvFiles = 0
+        var skippedOtherCsvs = 0
+
+        for ((name, csvUri) in csvItems) {
             val content = runCatching {
                 context.contentResolver.openInputStream(csvUri)?.bufferedReader()?.use { it.readText() }
             }.getOrNull() ?: continue
-            allEntries += parseFuelioCsv(content, defaultPrice)
-        }
-
-        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val compactDayFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
-        var matchedPhotos = 0
-        val enrichedEntries = allEntries.map { entry ->
-            val dayKey = dayFmt.format(Date(entry.timestampMs))
-            val compactKey = compactDayFmt.format(Date(entry.timestampMs))
-            val matched = mutableListOf<String>()
-
-            entry.photoPaths.forEach { hint ->
-                copiedPhotosByName[File(hint).name.lowercase()]?.let { matched += it }
+            val res = parseFuelioCsvFiltered(
+                csvText = content,
+                defaultPricePerLiter = defaultPrice,
+                fileNameHint = name,
+                requireJupiterVehicle = true,
+            )
+            if (res.matchedJupiterVehicle) {
+                parsedCsvFiles++
+                allEntries += res.entries.map { it.copy(photoPaths = emptyList()) }
+            } else if (res.hasFuelLogData) {
+                skippedOtherCsvs++
+                RideStateStore.log(
+                    "SYS",
+                    "Skipped Fuelio CSV '$name' (vehicle=${res.detectedVehicleLabel ?: "unspecified"}; looking for 'Jupiter')",
+                )
             }
-            copiedPhotosByName.forEach { (nameLower, path) ->
-                val matchesExtId = entry.externalId.isNotBlank() && nameLower.contains(entry.externalId.lowercase())
-                val matchesDate = nameLower.contains(dayKey) || nameLower.contains(compactKey)
-                if (matchesExtId || matchesDate) {
-                    matched += path
-                }
-            }
-            val finalPhotos = matched.distinct()
-            if (finalPhotos.isNotEmpty()) matchedPhotos += finalPhotos.size
-            entry.copy(photoPaths = finalPhotos)
         }
 
         val db = RideStateStore.ensureDatabase(context)
-        val (ins, upd, _) = db.mergeFuelEntries(enrichedEntries)
+        val (ins, upd, _) = db.mergeFuelEntries(allEntries)
         return FuelioSyncReport(
-            csvFilesParsed = csvUris.size,
-            rowsFound = enrichedEntries.size,
+            csvFilesParsed = parsedCsvFiles,
+            rowsFound = allEntries.size,
             inserted = ins,
             updated = upd,
-            photosCopied = photosCopied,
-            photosMatched = matchedPhotos,
+            photosCopied = 0,
+            photosMatched = 0,
+            skippedOtherCsvs = skippedOtherCsvs,
         )
     }
 
     /**
-     * Scans standard local Fuelio backup directories when readable by Android scoped storage.
+     * Scans standard local Fuelio backup directories for Jupiter CSV logs when readable.
      */
     fun scanLocalFuelioFolderIfReadable(context: Context): FuelioSyncReport? {
         val root = runCatching { Environment.getExternalStorageDirectory() }.getOrNull() ?: return null
@@ -191,15 +197,11 @@ object FuelioSyncManager {
             File(root, "Documents/Fuelio"),
         )
         val csvFiles = mutableListOf<File>()
-        val imageFiles = mutableListOf<File>()
         for (dir in candidateDirs) {
             if (!dir.exists() || !dir.isDirectory || !dir.canRead()) continue
             dir.walkTopDown().maxDepth(3).forEach { f ->
-                if (!f.isFile || !f.canRead()) return@forEach
-                val ext = f.extension.lowercase()
-                when {
-                    ext == "csv" -> csvFiles += f
-                    ext in IMAGE_EXTENSIONS -> imageFiles += f
+                if (f.isFile && f.canRead() && f.extension.equals("csv", true)) {
+                    csvFiles += f
                 }
             }
         }
@@ -207,7 +209,10 @@ object FuelioSyncManager {
         if (dl.exists() && dl.canRead()) {
             dl.listFiles()?.forEach { f ->
                 if (f.isFile && f.canRead() && f.extension.equals("csv", true) &&
-                    (f.name.contains("fuelio", true) || f.name.contains("vehicle", true))
+                    (f.name.contains("fuelio", true) ||
+                        f.name.contains("vehicle", true) ||
+                        f.name.contains("jupiter", true) ||
+                        f.name.contains("car", true))
                 ) {
                     csvFiles += f
                 }
@@ -215,47 +220,36 @@ object FuelioSyncManager {
         }
         if (csvFiles.isEmpty()) return null
 
-        val outDir = photoStorageDir(context)
-        val copiedPhotosByName = linkedMapOf<String, String>()
-        var photosCopied = 0
-        for (img in imageFiles) {
-            val dest = File(outDir, img.name)
-            runCatching {
-                if (!dest.exists() || dest.length() == 0L) {
-                    img.copyTo(dest, overwrite = true)
-                    photosCopied++
-                }
-                copiedPhotosByName[img.name.lowercase()] = dest.absolutePath
+        val defaultPrice = RideStateStore.state.value.settings.fuelPricePerLiter
+        val entries = mutableListOf<FuelFillEntry>()
+        var parsedCsvCount = 0
+        var skippedOtherCsvs = 0
+        for (f in csvFiles) {
+            val text = runCatching { f.readText() }.getOrNull() ?: continue
+            val res = parseFuelioCsvFiltered(
+                csvText = text,
+                defaultPricePerLiter = defaultPrice,
+                fileNameHint = f.name,
+                requireJupiterVehicle = true,
+            )
+            if (res.matchedJupiterVehicle) {
+                parsedCsvCount++
+                entries += res.entries.map { it.copy(photoPaths = emptyList()) }
+            } else if (res.hasFuelLogData) {
+                skippedOtherCsvs++
             }
         }
 
-        val defaultPrice = RideStateStore.state.value.settings.fuelPricePerLiter
-        val entries = csvFiles.flatMap { f ->
-            runCatching { parseFuelioCsv(f.readText(), defaultPrice) }.getOrDefault(emptyList())
-        }
-        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val compactDayFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
-        var matchedPhotos = 0
-        val enriched = entries.map { entry ->
-            val dayKey = dayFmt.format(Date(entry.timestampMs))
-            val compactKey = compactDayFmt.format(Date(entry.timestampMs))
-            val matched = copiedPhotosByName.filterKeys { k ->
-                k.contains(dayKey) || k.contains(compactKey) ||
-                    (entry.externalId.isNotBlank() && k.contains(entry.externalId.lowercase()))
-            }.values.toList()
-            if (matched.isNotEmpty()) matchedPhotos += matched.size
-            entry.copy(photoPaths = (entry.photoPaths + matched).distinct())
-        }
-
         val db = RideStateStore.ensureDatabase(context)
-        val (ins, upd, _) = db.mergeFuelEntries(enriched)
+        val (ins, upd, _) = db.mergeFuelEntries(entries)
         return FuelioSyncReport(
-            csvFilesParsed = csvFiles.size,
-            rowsFound = enriched.size,
+            csvFilesParsed = parsedCsvCount,
+            rowsFound = entries.size,
             inserted = ins,
             updated = upd,
-            photosCopied = photosCopied,
-            photosMatched = matchedPhotos,
+            photosCopied = 0,
+            photosMatched = 0,
+            skippedOtherCsvs = skippedOtherCsvs,
         )
     }
 
@@ -290,6 +284,22 @@ object FuelioSyncManager {
         RideStateStore.log("SYS", "Fuelio CSV save failed: ${it.message}")
     }.getOrDefault(false)
 
+    fun exportFuelioCsvToFile(context: Context, destFile: File): Boolean = runCatching {
+        val db = RideStateStore.ensureDatabase(context)
+        val (fuels, _) = db.listFuelEntries()
+        destFile.bufferedWriter(Charsets.UTF_8).use { w -> writeFuelioCsv(w, fuels) }
+        true
+    }.getOrDefault(false)
+
+    fun exportRidesSummaryCsvToFile(context: Context, destFile: File): Boolean = runCatching {
+        val db = RideStateStore.ensureDatabase(context)
+        val rides = db.listRides()
+        val sb = StringBuilder()
+        db.writeRidesSectionCsv(sb, rides)
+        destFile.writeText(sb.toString(), Charsets.UTF_8)
+        true
+    }.getOrDefault(false)
+
     fun exportCombinedBackupZip(context: Context, targetUri: Uri): Boolean = runCatching {
         context.contentResolver.openOutputStream(targetUri)?.use { os ->
             writeCombinedZip(context, os)
@@ -303,8 +313,10 @@ object FuelioSyncManager {
         val db = RideStateStore.ensureDatabase(context)
         val rides = db.listRides()
         val (fuels, _) = db.listFuelEntries()
+        val s = RideStateStore.state.value.settings
 
         ZipOutputStream(outStream).use { zip ->
+            zip.setLevel(Deflater.BEST_SPEED)
             // 1. Fuelio-compatible CSV
             zip.putNextEntry(ZipEntry("fuelio_logs.csv"))
             val fuelWriter = StringBuilder()
@@ -319,13 +331,30 @@ object FuelioSyncManager {
             zip.write(ridesWriter.toString().toByteArray(Charsets.UTF_8))
             zip.closeEntry()
 
-            // 3. All synced Fuelio & attached Ride/Fuel photos
+            // 2b. Maintenance, scooter pairing & bridge settings JSON
+            zip.putNextEntry(ZipEntry("jupiter_settings.json"))
+            zip.write(buildSettingsBackupJson(s).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+
+            // 3. All synced Fuelio & attached Ride/Fuel photos (disambiguate duplicate basenames if needed)
+            val usedPhotoNames = HashSet<String>()
             val photoFiles = (rides.flatMap { it.photoPaths } + fuels.flatMap { it.photoPaths })
                 .map { File(it) }
                 .filter { it.exists() && it.isFile }
-                .distinctBy { it.name }
+                .distinctBy { it.absolutePath }
             for (photo in photoFiles) {
-                zip.putNextEntry(ZipEntry("photos/${photo.name}"))
+                var entryBase = photo.name
+                var suffix = 1
+                while (!usedPhotoNames.add(entryBase.lowercase())) {
+                    val dot = photo.name.lastIndexOf('.')
+                    entryBase = if (dot > 0) {
+                        "${photo.name.substring(0, dot)}_$suffix${photo.name.substring(dot)}"
+                    } else {
+                        "${photo.name}_$suffix"
+                    }
+                    suffix++
+                }
+                zip.putNextEntry(ZipEntry("photos/$entryBase"))
                 FileInputStream(photo).use { it.copyTo(zip) }
                 zip.closeEntry()
             }
@@ -345,93 +374,164 @@ object FuelioSyncManager {
 
     /**
      * Restores a combined JupiterXonnect/Fuelio `.zip` backup (Fuelio CSV, rides summary,
-     * receipt/trip photos, and raw 1 Hz ECU CSV telemetry logs) onto this phone.
+     * receipt/trip photos, settings, and raw 1 Hz ECU CSV telemetry logs) onto this phone.
      */
     fun importCombinedBackupZip(context: Context, zipUri: Uri): FuelioSyncReport {
+        return context.contentResolver.openInputStream(zipUri)?.use { raw ->
+            importCombinedBackupZipStream(context, raw)
+        } ?: error("Could not open backup ZIP")
+    }
+
+    fun importCombinedBackupZipFile(context: Context, zipFile: File): FuelioSyncReport {
+        return zipFile.inputStream().use { raw ->
+            importCombinedBackupZipStream(context, raw)
+        }
+    }
+
+    internal fun buildSettingsBackupJson(s: BridgeSettings): String {
+        return JSONObject().apply {
+            put("savedAddress", s.savedAddress)
+            put("savedName", s.savedName)
+            put("riderName", s.riderName)
+            put("fuelPricePerLiter", s.fuelPricePerLiter)
+            put("serviceIntervalKm", s.serviceIntervalKm)
+            s.lastServiceOdoKm?.let { put("lastServiceOdoKm", it) }
+            put("nextServiceDate", s.nextServiceDate)
+            put("insuranceExpiry", s.insuranceExpiry)
+            put("pucExpiry", s.pucExpiry)
+            put("brightnessLevel", s.brightnessLevel)
+            put("overspeedLimitKph", s.overspeedLimitKph)
+            put("scooterButtonMode", s.scooterButtonMode.id)
+            put("voiceAssistantTarget", s.voiceAssistantTarget.id)
+        }.toString(2)
+    }
+
+    internal fun mergeSettingsFromBackupJson(cur: BridgeSettings, rawJson: String): BridgeSettings {
+        val obj = JSONObject(rawJson)
+        val savedAddr = obj.optString("savedAddress", "").ifBlank { cur.savedAddress }
+        val savedName = obj.optString("savedName", "").ifBlank { cur.savedName }
+        val rider = obj.optString("riderName", "").ifBlank { cur.riderName }
+        val nextSvcDate = obj.optString("nextServiceDate", "").ifBlank { cur.nextServiceDate }
+        val insExp = obj.optString("insuranceExpiry", "").ifBlank { cur.insuranceExpiry }
+        val pucExp = obj.optString("pucExpiry", "").ifBlank { cur.pucExpiry }
+        val lastSvcOdo = if (obj.has("lastServiceOdoKm") && !obj.isNull("lastServiceOdoKm")) {
+            obj.optDouble("lastServiceOdoKm").takeIf { it > 0.0 }
+        } else cur.lastServiceOdoKm
+        val fuelPrice = obj.optDouble("fuelPricePerLiter", cur.fuelPricePerLiter).takeIf { it > 10.0 } ?: cur.fuelPricePerLiter
+        val svcInt = obj.optInt("serviceIntervalKm", cur.serviceIntervalKm).coerceIn(500, 10_000)
+        val bright = obj.optInt("brightnessLevel", cur.brightnessLevel).coerceIn(1, 5)
+        val overspeed = obj.optInt("overspeedLimitKph", cur.overspeedLimitKph).coerceIn(40, 120)
+        val btnMode = ScooterButtonMode.fromId(obj.optString("scooterButtonMode", cur.scooterButtonMode.id))
+        val voiceTgt = VoiceAssistantTarget.fromId(obj.optString("voiceAssistantTarget", cur.voiceAssistantTarget.id))
+        return cur.copy(
+            savedAddress = savedAddr,
+            savedName = savedName,
+            riderName = rider,
+            fuelPricePerLiter = fuelPrice,
+            lastServiceOdoKm = lastSvcOdo,
+            serviceIntervalKm = svcInt,
+            nextServiceDate = nextSvcDate,
+            insuranceExpiry = insExp,
+            pucExpiry = pucExp,
+            brightnessLevel = bright,
+            overspeedLimitKph = overspeed,
+            scooterButtonMode = btnMode,
+            voiceAssistantTarget = voiceTgt,
+        )
+    }
+
+    private fun importCombinedBackupZipStream(context: Context, raw: InputStream): FuelioSyncReport {
         val outPhotosDir = photoStorageDir(context)
         val outLogsDir = File(context.getExternalFilesDir(null), "logs").apply { mkdirs() }
         val copiedPhotosByName = linkedMapOf<String, String>()
-        val fuelioCsvTexts = mutableListOf<String>()
+        val fuelioCsvFiles = mutableListOf<Pair<String, String>>()
         var tripsCsvText: String? = null
+        var settingsJsonText: String? = null
         var photosCopied = 0
 
-        context.contentResolver.openInputStream(zipUri)?.use { raw ->
-            ZipInputStream(raw).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    if (entry.isDirectory) {
-                        zis.closeEntry()
-                        continue
-                    }
-                    val entryName = entry.name.replace('\\', '/')
-                    val baseName = entryName.substringAfterLast('/')
-                    val safeName = baseName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    val ext = baseName.substringAfterLast('.', "").lowercase()
-
-                    when {
-                        entryName.startsWith("photos/", ignoreCase = true) || ext in IMAGE_EXTENSIONS -> {
-                            if (safeName.isNotBlank()) {
-                                val dest = File(outPhotosDir, safeName)
-                                dest.outputStream().use { os -> zis.copyTo(os) }
-                                if (dest.exists() && dest.length() > 0L) {
-                                    photosCopied++
-                                    copiedPhotosByName[baseName.lowercase()] = dest.absolutePath
-                                    copiedPhotosByName[safeName.lowercase()] = dest.absolutePath
-                                }
-                            }
-                        }
-                        entryName.startsWith("ecu_raw_logs/", ignoreCase = true) && ext == "csv" -> {
-                            if (safeName.isNotBlank()) {
-                                val dest = File(outLogsDir, safeName)
-                                if (!dest.exists() || dest.length() == 0L) {
-                                    dest.outputStream().use { os -> zis.copyTo(os) }
-                                }
-                            }
-                        }
-                        baseName.equals("jupiter_trips_full_ecu.csv", ignoreCase = true) -> {
-                            tripsCsvText = zis.readBytes().toString(Charsets.UTF_8)
-                        }
-                        ext == "csv" -> {
-                            val text = zis.readBytes().toString(Charsets.UTF_8)
-                            if (text.contains("Odo", ignoreCase = true) || text.contains("## Log", ignoreCase = true)) {
-                                fuelioCsvTexts += text
-                            }
-                        }
-                    }
+        ZipInputStream(raw).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                if (entry.isDirectory) {
                     zis.closeEntry()
+                    continue
+                }
+                val entryName = entry.name.replace('\\', '/')
+                val baseName = entryName.substringAfterLast('/')
+                val safeName = baseName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val ext = baseName.substringAfterLast('.', "").lowercase()
+
+                when {
+                    entryName.startsWith("photos/", ignoreCase = true) || ext in IMAGE_EXTENSIONS -> {
+                        if (safeName.isNotBlank()) {
+                            val dest = File(outPhotosDir, safeName)
+                            dest.outputStream().use { os -> zis.copyTo(os) }
+                            if (dest.exists() && dest.length() > 0L) {
+                                photosCopied++
+                                copiedPhotosByName[baseName.lowercase()] = dest.absolutePath
+                                copiedPhotosByName[safeName.lowercase()] = dest.absolutePath
+                            }
+                        }
+                    }
+                    entryName.startsWith("ecu_raw_logs/", ignoreCase = true) && ext == "csv" -> {
+                        if (safeName.isNotBlank()) {
+                            val dest = File(outLogsDir, safeName)
+                            if (!dest.exists() || dest.length() == 0L) {
+                                dest.outputStream().use { os -> zis.copyTo(os) }
+                            }
+                        }
+                    }
+                    baseName.equals("jupiter_settings.json", ignoreCase = true) -> {
+                        settingsJsonText = zis.readBytes().toString(Charsets.UTF_8)
+                    }
+                    baseName.equals("jupiter_trips_full_ecu.csv", ignoreCase = true) -> {
+                        tripsCsvText = zis.readBytes().toString(Charsets.UTF_8)
+                    }
+                    ext == "csv" -> {
+                        val text = zis.readBytes().toString(Charsets.UTF_8)
+                        if (text.contains("Odo", ignoreCase = true) || text.contains("## Log", ignoreCase = true)) {
+                            fuelioCsvFiles += (baseName to text)
+                        }
+                    }
+                }
+                zis.closeEntry()
+            }
+        }
+
+        settingsJsonText?.let { rawJson ->
+            runCatching {
+                RideStateStore.updateSettings(context) { cur ->
+                    mergeSettingsFromBackupJson(cur, rawJson)
                 }
             }
-        } ?: error("Could not open backup ZIP")
+        }
 
         val defaultPrice = RideStateStore.state.value.settings.fuelPricePerLiter
-        val allFuelEntries = fuelioCsvTexts.flatMap { parseFuelioCsv(it, defaultPrice) }
-        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val compactDayFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
-        var matchedPhotos = 0
-        val enrichedFuel = allFuelEntries.map { entry ->
-            val dayKey = dayFmt.format(Date(entry.timestampMs))
-            val compactKey = compactDayFmt.format(Date(entry.timestampMs))
-            val matched = mutableListOf<String>()
-            entry.photoPaths.forEach { hint ->
-                copiedPhotosByName[File(hint).name.lowercase()]?.let { matched += it }
+        var parsedFuelioCsvs = 0
+        var skippedFuelioCsvs = 0
+        val allFuelEntries = mutableListOf<FuelFillEntry>()
+        for ((csvName, csvText) in fuelioCsvFiles) {
+            val res = parseFuelioCsvFiltered(
+                csvText = csvText,
+                defaultPricePerLiter = defaultPrice,
+                fileNameHint = csvName,
+                requireJupiterVehicle = true,
+            )
+            if (res.matchedJupiterVehicle) {
+                parsedFuelioCsvs++
+                allFuelEntries += res.entries
+            } else if (res.hasFuelLogData) {
+                skippedFuelioCsvs++
             }
-            copiedPhotosByName.forEach { (nameLower, path) ->
-                if ((entry.externalId.isNotBlank() && nameLower.contains(entry.externalId.lowercase())) ||
-                    nameLower.contains(dayKey) || nameLower.contains(compactKey)
-                ) {
-                    matched += path
-                }
-            }
-            val finalPhotos = matched.distinct()
-            if (finalPhotos.isNotEmpty()) matchedPhotos += finalPhotos.size
-            entry.copy(photoPaths = finalPhotos)
         }
+        val (enrichedFuel, matchedPhotos) = attachMatchedPhotos(allFuelEntries, copiedPhotosByName)
 
         val db = RideStateStore.ensureDatabase(context)
         val (ins, upd, _) = db.mergeFuelEntries(enrichedFuel)
 
         var ridesImported = 0
-        val existingRides = db.listRides().toMutableList()
+        val (_, existingStartsInitial) = db.listCsvPathsAndStartTimes()
+        val importedStarts = existingStartsInitial.toMutableList()
         val settings = RideStateStore.state.value.settings
         val scooterName = settings.savedName.ifBlank { "TVS Jupiter 125" }
         val scooterAddr = settings.savedAddress
@@ -439,24 +539,25 @@ object FuelioSyncManager {
         tripsCsvText?.let { csv ->
             val parsedRides = parseExportedRidesCsv(csv, scooterName, scooterAddr, copiedPhotosByName)
             for (r in parsedRides) {
-                val dup = existingRides.any { ex -> abs(ex.startTimeMs - r.startTimeMs) <= 10_000L }
+                val dup = importedStarts.any { existingStart -> abs(existingStart - r.startTimeMs) <= 30_000L }
                 if (!dup) {
                     db.upsertRide(r)
-                    existingRides += r
+                    importedStarts += r.startTimeMs
                     ridesImported++
                 }
             }
         }
-        ridesImported += importLegacyRideCsvLogs(context)
+        ridesImported += importLegacyRideCsvLogs(context, skipStartTimes = importedStarts)
 
         val report = FuelioSyncReport(
-            csvFilesParsed = fuelioCsvTexts.size + if (tripsCsvText != null) 1 else 0,
+            csvFilesParsed = parsedFuelioCsvs + if (tripsCsvText != null) 1 else 0,
             rowsFound = enrichedFuel.size,
             inserted = ins,
             updated = upd,
             photosCopied = photosCopied,
             photosMatched = matchedPhotos,
             ridesImported = ridesImported,
+            skippedOtherCsvs = skippedFuelioCsvs,
         )
         RideStateStore.log("SYS", "ZIP restore: ${report.summaryLine()}")
         return report
@@ -466,7 +567,7 @@ object FuelioSyncManager {
      * Scans `files/logs/ride_*.csv` (e.g. raw ECU telemetry recorded on earlier app versions)
      * and backfills any substantial rides not yet stored in `jupiter_xonnect.db`.
      */
-    fun importLegacyRideCsvLogs(context: Context): Int {
+    fun importLegacyRideCsvLogs(context: Context, skipStartTimes: List<Long> = emptyList()): Int {
         val logDir = File(context.getExternalFilesDir(null), "logs")
         if (!logDir.exists() || !logDir.isDirectory) return 0
         val files = logDir.listFiles { f -> f.isFile && f.name.startsWith("ride_") && f.name.endsWith(".csv") }
@@ -475,7 +576,10 @@ object FuelioSyncManager {
         if (files.isEmpty()) return 0
 
         val db = RideStateStore.ensureDatabase(context)
-        val existing = db.listRides().toMutableList()
+        val (existingPathsInitial, existingStartsInitial) = db.listCsvPathsAndStartTimes()
+        val existingPaths = existingPathsInitial.toMutableSet()
+        val existingStarts = (existingStartsInitial + skipStartTimes).distinct().toMutableList()
+        val existing = db.listRides()
         val appState = RideStateStore.state.value
         val fullToFull = appState.fuelSummary.latestFullToFullKmpl ?: appState.fuelSummary.averageFullToFullKmpl
         val price = appState.settings.fuelPricePerLiter
@@ -484,7 +588,7 @@ object FuelioSyncManager {
 
         var imported = 0
         for (file in files) {
-            if (existing.any { it.csvLogPath == file.absolutePath }) continue
+            if (file.absolutePath in existingPaths) continue
             val record = runCatching {
                 parseRawTelemetryCsv(
                     csvText = file.readText(),
@@ -495,9 +599,10 @@ object FuelioSyncManager {
                     fuelPricePerLiter = price,
                 )
             }.getOrNull() ?: continue
-            if (existing.any { abs(it.startTimeMs - record.startTimeMs) <= 10_000L }) continue
+            if (existingStarts.any { abs(it - record.startTimeMs) <= 30_000L }) continue
             db.upsertRide(record)
-            existing += record
+            existingPaths += file.absolutePath
+            existingStarts += record.startTimeMs
             imported++
         }
 
@@ -582,6 +687,7 @@ object FuelioSyncManager {
         var acc: ActiveRideAccumulator? = null
         var firstValidTs = 0L
         var lastValidTs = 0L
+        var lastReplayedTs = -1L
 
         for (line in lines.drop(1)) {
             val cols = parseCsvLine(line)
@@ -589,16 +695,30 @@ object FuelioSyncManager {
             val spd = getCol(cols, "speed_kph").toIntOrNull()
             val rpm = getCol(cols, "rpm").toIntOrNull()
             val bv = getCol(cols, "battery_v").toDoubleOrNull()
-            // Ignore empty init rows or key-off sleeping cluster rows (e.g. 7.0V idle).
-            val isKeyOff = bv != null && bv <= 7.5 && (spd ?: 0) == 0 && (rpm ?: 0) == 0
-            if (isKeyOff || (spd == null && rpm == null && bv == null)) continue
+            val igRaw = getCol(cols, "ignition_on")
+            val ignitionOn = when {
+                igRaw.equals("true", ignoreCase = true) || igRaw == "1" -> true
+                igRaw.equals("false", ignoreCase = true) || igRaw == "0" -> false
+                else -> null
+            }
+            // Ignore empty init rows or key-off sleeping cluster rows (< 9.0V idle / decay).
+            val isKeyOff = bv != null && bv < 9.0 && (spd ?: 0) == 0 && (rpm ?: 0) == 0
+            if (isKeyOff || ignitionOn == false || (spd == null && rpm == null && bv == null)) continue
+
+            // Deduplicate rapid multi-packet bursts (< 850 ms) in legacy logs unless distinct packet data_id is present.
+            val rowDataId = getCol(cols, "data_id").removePrefix("0x").toIntOrNull(16)
+            if (rowDataId == null && lastReplayedTs >= 0L && (ts - lastReplayedTs) in 0L until 850L) {
+                continue
+            }
 
             val t = JupiterTelemetryState(
                 speedKph = spd,
                 engineRpm = rpm,
-                odometerKm = getCol(cols, "odo_km").toDoubleOrNull(),
-                tripFKm = getCol(cols, "tripf_km").toDoubleOrNull(),
+                odometerKm = getCol(cols, "odo_km").toDoubleOrNull()?.takeIf { it > 0.0 },
+                tripFKm = getCol(cols, "tripf_km").toDoubleOrNull()?.takeIf { it >= 0.0 },
                 fuelBars = getCol(cols, "fuel_bars").toIntOrNull(),
+                ignitionOn = ignitionOn,
+                issActive = getCol(cols, "iss_active").let { it.equals("true", ignoreCase = true) || it == "1" },
                 distanceToEmptyKm = getCol(cols, "dte_km").toIntOrNull(),
                 averageFuelEconomyKmpl = getCol(cols, "afe_kmpl").toIntOrNull(),
                 instantFuelEconomyKmpl = getCol(cols, "ife_kmpl").toIntOrNull(),
@@ -615,6 +735,7 @@ object FuelioSyncManager {
                 milBlinkCode = getCol(cols, "mil_blink").toIntOrNull(),
                 isgBlinkCode = getCol(cols, "isg_blink").toIntOrNull(),
                 issCount = getCol(cols, "iss_count").toIntOrNull(),
+                issDurationRaw = getCol(cols, "iss_dur_raw").toIntOrNull(),
             )
 
             val curAcc = acc ?: ActiveRideAccumulator(
@@ -626,15 +747,27 @@ object FuelioSyncManager {
                 acc = it
                 firstValidTs = ts
             }
-            curAcc.onTelemetry(t, 0x10, ts)
-            if (t.engineTempRaw != null || t.batteryVoltage != null || t.engineLoad != null) {
-                curAcc.onTelemetry(t, 0x18, ts)
+            when (rowDataId) {
+                0x10 -> curAcc.onTelemetry(t, 0x10, ts)
+                0x11 -> curAcc.onTelemetry(t, 0x11, ts)
+                0x18 -> curAcc.onTelemetry(t, 0x18, ts)
+                0x19 -> curAcc.onTelemetry(t, 0x19, ts)
+                else -> {
+                    curAcc.onTelemetry(t, 0x10, ts)
+                    if (t.issActive || t.milCheckEngineOn || t.milBlinkCode != null || t.isgBlinkCode != null) {
+                        curAcc.onTelemetry(t, 0x11, ts)
+                    }
+                    if (t.engineTempRaw != null || t.batteryVoltage != null || t.engineLoad != null) {
+                        curAcc.onTelemetry(t, 0x18, ts)
+                    }
+                    if (t.averageFuelEconomyKmpl != null || t.instantFuelEconomyKmpl != null ||
+                        t.distanceToEmptyKm != null || t.issCount != null || t.issDurationRaw != null
+                    ) {
+                        curAcc.onTelemetry(t, 0x19, ts)
+                    }
+                }
             }
-            if (t.averageFuelEconomyKmpl != null || t.instantFuelEconomyKmpl != null ||
-                t.distanceToEmptyKm != null || t.issCount != null
-            ) {
-                curAcc.onTelemetry(t, 0x19, ts)
-            }
+            lastReplayedTs = ts
             lastValidTs = ts
         }
 
@@ -805,16 +938,37 @@ object FuelioSyncManager {
     internal fun parseFuelioCsv(
         csvText: String,
         defaultPricePerLiter: Double,
-    ): List<FuelFillEntry> {
-        val lines = csvText.lineSequence().map { it.trimEnd('\r') }.toList()
-        if (lines.isEmpty()) return emptyList()
+        fileNameHint: String = "",
+        requireJupiterVehicle: Boolean = true,
+    ): List<FuelFillEntry> = parseFuelioCsvFiltered(
+        csvText = csvText,
+        defaultPricePerLiter = defaultPricePerLiter,
+        fileNameHint = fileNameHint,
+        requireJupiterVehicle = requireJupiterVehicle,
+    ).entries
 
+    internal fun parseFuelioCsvFiltered(
+        csvText: String,
+        defaultPricePerLiter: Double,
+        fileNameHint: String = "",
+        requireJupiterVehicle: Boolean = true,
+    ): FuelioCsvParseResult {
+        val lines = csvText.lineSequence().map { it.trimEnd('\r') }.toList()
+        if (lines.isEmpty()) {
+            return FuelioCsvParseResult(emptyList(), matchedJupiterVehicle = false, hasFuelLogData = false)
+        }
+
+        val fileNameHasJupiter = fileNameHint.contains("jupiter", ignoreCase = true)
         var section = ""
         var distUnitCode = 0 // 0=km, 1=mi
         var fuelUnitCode = 0 // 0=litres, 1=US gal, 2=UK gal
         var vehicleDateFmt = ""
         var vehicleHeader: List<String>? = null
         var logHeader: List<String>? = null
+        var currentSectionMatchesJupiter = fileNameHasJupiter
+        var anyVehicleMatchedJupiter = fileNameHasJupiter
+        var detectedVehicleLabel: String? = null
+        var hasLogRows = false
 
         val out = mutableListOf<FuelFillEntry>()
 
@@ -824,6 +978,11 @@ object FuelioSyncManager {
             val first = cols.firstOrNull()?.trim().orEmpty()
             if (first.startsWith("##")) {
                 section = first.removePrefix("##").trim().lowercase()
+                if (section == "vehicle") {
+                    vehicleHeader = null
+                } else if (section == "log") {
+                    logHeader = null
+                }
                 continue
             }
 
@@ -837,11 +996,21 @@ object FuelioSyncManager {
                     if (idxDist >= 0) distUnitCode = cols.getOrNull(idxDist)?.toIntOrNull() ?: 0
                     if (idxFuel >= 0) fuelUnitCode = cols.getOrNull(idxFuel)?.toIntOrNull() ?: 0
                     if (idxFmt >= 0) vehicleDateFmt = cols.getOrNull(idxFmt)?.trim().orEmpty()
+
+                    val rowLabel = cols.take(2).map { it.trim() }.filter { it.isNotBlank() }.joinToString(" / ")
+                    if (rowLabel.isNotBlank() && detectedVehicleLabel == null) {
+                        detectedVehicleLabel = rowLabel
+                    }
+                    val rowHasJupiter = cols.any { it.contains("jupiter", ignoreCase = true) }
+                    currentSectionMatchesJupiter = rowHasJupiter || fileNameHasJupiter
+                    if (currentSectionMatchesJupiter) {
+                        anyVehicleMatchedJupiter = true
+                    }
                 }
                 continue
             }
 
-            if (section == "log" || (section.isEmpty() && first.equals("date", true) || first.equals("data", true))) {
+            if (section == "log" || (section.isEmpty() && (logHeader != null || first.equals("date", true) || first.equals("data", true)))) {
                 if (logHeader == null) {
                     logHeader = cols.map { it.trim().lowercase() }
                     continue
@@ -854,10 +1023,45 @@ object FuelioSyncManager {
                     vehicleDateFmt = vehicleDateFmt,
                     defaultPricePerLiter = defaultPricePerLiter,
                 )
-                if (entry != null) out += entry
+                if (entry != null) {
+                    hasLogRows = true
+                    if (!requireJupiterVehicle || currentSectionMatchesJupiter) {
+                        out += entry
+                    }
+                }
             }
         }
-        return out
+        val matched = if (requireJupiterVehicle) anyVehicleMatchedJupiter else true
+        return FuelioCsvParseResult(
+            entries = if (matched) out else emptyList(),
+            matchedJupiterVehicle = matched,
+            hasFuelLogData = hasLogRows || detectedVehicleLabel != null,
+            detectedVehicleLabel = detectedVehicleLabel,
+        )
+    }
+
+    private fun attachMatchedPhotos(
+        entries: List<FuelFillEntry>,
+        copiedPhotosByName: Map<String, String>,
+    ): Pair<List<FuelFillEntry>, Int> {
+        if (entries.isEmpty()) return emptyList<FuelFillEntry>() to 0
+        var matchedPhotos = 0
+        val enriched = entries.map { entry ->
+            val matched = mutableListOf<String>()
+            entry.photoPaths.forEach { hint ->
+                copiedPhotosByName[File(hint).name.lowercase()]?.let { matched += it }
+            }
+            if (entry.externalId.length >= 4) {
+                val extLower = entry.externalId.lowercase()
+                copiedPhotosByName.forEach { (nameLower, path) ->
+                    if (nameLower.contains(extLower)) matched += path
+                }
+            }
+            val finalPhotos = matched.distinct()
+            if (finalPhotos.isNotEmpty()) matchedPhotos += finalPhotos.size
+            entry.copy(photoPaths = finalPhotos)
+        }
+        return enriched to matchedPhotos
     }
 
     private fun parseLogRow(

@@ -281,6 +281,34 @@ object NavIconClassifier {
             return if (hasFloatingIsland) ManeuverResolver.ARRIVED else ManeuverResolver.ROUNDABOUT_STRAIGHT
         }
 
+        // Open-ring roundabout fallback: some Maps SVGs leave a tiny exit gap in the ring,
+        // letting outside flood-fill enter the center. Detect ring topology via 4-quadrant
+        // enclosure around the bounding-box core while keeping that inner core empty.
+        val boxW = maxX - minX + 1
+        val boxH = maxY - minY + 1
+        if (fgCount >= 24 && boxW >= 10 && boxH >= 10 && kotlin.math.abs(boxW - boxH) <= max(3, max(boxW, boxH) / 3)) {
+            val midX = (minX + maxX) / 2
+            val midY = (minY + maxY) / 2
+            var coreTotal = 0
+            var coreOn = 0
+            for (y in (midY - 1)..(midY + 1)) {
+                for (x in (midX - 1)..(midX + 1)) {
+                    if (y in 0 until sampleSize && x in 0 until sampleSize) {
+                        coreTotal++
+                        if (fg[y][x]) coreOn++
+                    }
+                }
+            }
+            val topOn = (minY until midY).any { y -> ((midX - 2)..(midX + 2)).any { x -> x in minX..maxX && fg[y][x] } }
+            val botOn = ((midY + 1)..maxY).any { y -> ((midX - 2)..(midX + 2)).any { x -> x in minX..maxX && fg[y][x] } }
+            val leftOn = (minX until midX).any { x -> ((midY - 2)..(midY + 2)).any { y -> y in minY..maxY && fg[y][x] } }
+            val rightOn = ((midX + 1)..maxX).any { x -> ((midY - 2)..(midY + 2)).any { y -> y in minY..maxY && fg[y][x] } }
+            val coreHollow = coreTotal > 0 && coreOn <= 1
+            if (coreHollow && topOn && botOn && leftOn && rightOn) {
+                return ManeuverResolver.ROUNDABOUT_STRAIGHT
+            }
+        }
+
         // Check two distinct bottom stems -> U-turn vs straight/merge
         val thirdH = max(1, (maxY - minY) / 3)
         var bottomLegs = 0
@@ -510,13 +538,26 @@ class MapsTurnIconReader(private val context: Context) {
     private var templates: List<NavIconClassifier.Template> = emptyList()
 
     @Volatile
-    private var templateLoadAttempted: Boolean = false
+    private var templateLoadAttempts: Int = 0
 
-    private var lastBitmap: Bitmap? = null
+    private var lastPixels: IntArray? = null
+    private var lastWidth: Int = 0
+    private var lastHeight: Int = 0
     private var lastResult: IconClassification? = null
 
     val templateCount: Int
         get() = templates.size
+
+    @Synchronized
+    fun warmUp(smallIcon: Icon? = null) {
+        if (templates.isEmpty() && templateLoadAttempts < 3) {
+            templateLoadAttempts++
+            val loaded = loadMapsTemplates(smallIcon)
+            if (loaded.isNotEmpty()) {
+                templates = loaded
+            }
+        }
+    }
 
     @Synchronized
     fun classify(
@@ -526,18 +567,18 @@ class MapsTurnIconReader(private val context: Context) {
         smallIcon: Icon? = null,
     ): IconClassification? {
         val bitmap = largeIcon?.let(::iconToBitmap) ?: legacyLargeBitmap?.let(::ensureArgbSoftware) ?: return null
-        if (lastBitmap?.sameAs(bitmap) == true) {
-            return lastResult
-        }
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
 
         val argb = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(argb, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        if (lastWidth == bitmap.width && lastHeight == bitmap.height && lastPixels?.contentEquals(argb) == true) {
+            return lastResult
+        }
 
         var result: IconClassification? = null
         if (packageName == MAPS_PACKAGE) {
-            if (!templateLoadAttempted) {
-                templateLoadAttempted = true
-                templates = loadMapsTemplates(smallIcon)
+            if (templates.isEmpty() && templateLoadAttempts < 3) {
+                warmUp(smallIcon)
             }
             if (templates.isNotEmpty()) {
                 val grid = NavIconClassifier.extractInkGrid(argb, bitmap.width, bitmap.height)
@@ -563,7 +604,9 @@ class MapsTurnIconReader(private val context: Context) {
             }
         }
 
-        lastBitmap = bitmap
+        lastPixels = argb
+        lastWidth = bitmap.width
+        lastHeight = bitmap.height
         lastResult = result
         return result
     }
@@ -628,12 +671,14 @@ class MapsTurnIconReader(private val context: Context) {
         return drawDrawable(drawable, w, h)
     }
 
-    private fun ensureArgbSoftware(bitmap: Bitmap): Bitmap =
-        if (bitmap.config == Bitmap.Config.HARDWARE || bitmap.config != Bitmap.Config.ARGB_8888) {
-            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+    private fun ensureArgbSoftware(bitmap: Bitmap): Bitmap? {
+        if (bitmap.isRecycled) return null
+        return if (bitmap.config == Bitmap.Config.HARDWARE || bitmap.config != Bitmap.Config.ARGB_8888) {
+            runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
         } else {
             bitmap
         }
+    }
 
     private fun drawDrawable(drawable: Drawable, width: Int, height: Int): Bitmap =
         Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bmp ->

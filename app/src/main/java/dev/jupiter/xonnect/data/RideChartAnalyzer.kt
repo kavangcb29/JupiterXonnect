@@ -156,9 +156,14 @@ object RideChartAnalyzer {
             // Deduplicate rapid burst frames (<180ms apart) so weighting stays proportional to elapsed time.
             val rawSpd = cols.getOrNull(idxSpd)?.toFloatOrNull()?.takeIf { it in 0f..160f }
             val rawRpm = cols.getOrNull(idxRpm)?.toFloatOrNull()?.takeIf { it in 0f..14_000f }
+            val rawBatExact = cols.getOrNull(idxBat)?.toFloatOrNull()
+            // Drop key-off capacitor-decay rows (< 9.0 V while idle) completely so 0-speed noise doesn't bias charts or standing %.
+            if (rawBatExact != null && rawBatExact < 9.0f && (rawSpd ?: 0f) == 0f && (rawRpm ?: 0f) == 0f) {
+                continue
+            }
             val rawAfe = cols.getOrNull(idxAfe)?.toFloatOrNull()?.takeIf { it in 1f..120f }
             val rawIfe = cols.getOrNull(idxIfe)?.toFloatOrNull()?.takeIf { it in 0f..150f }
-            val rawBat = cols.getOrNull(idxBat)?.toFloatOrNull()?.takeIf { it in 9.0f..16.5f }
+            val rawBat = rawBatExact?.takeIf { it in 9.0f..16.5f }
             val rawThr = cols.getOrNull(idxThr)?.toFloatOrNull()?.takeIf { it in 0f..100f }
             val rawEngT = cols.getOrNull(idxEngT)?.toFloatOrNull()?.takeIf { it in -20f..180f }
             val rawIntT = cols.getOrNull(idxIntT)?.toFloatOrNull()?.takeIf { it in -20f..140f }

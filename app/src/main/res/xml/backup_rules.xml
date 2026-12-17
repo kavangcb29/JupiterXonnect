@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <include domain="database" path="jupiter_xonnect.db" />
+    <include domain="sharedpref" path="jupiter_xonnect_prefs.xml" />
+    <exclude domain="file" path="synced_photos/" />
+    <exclude domain="external" path="logs/" />
+</full-backup-content>

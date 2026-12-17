@@ -26,6 +26,7 @@ import dev.jupiter.xonnect.nav.NavRouteTracker
 import dev.jupiter.xonnect.protocol.ClusterMediaCommand
 import dev.jupiter.xonnect.state.MediaControlObserver
 import dev.jupiter.xonnect.state.RideStateStore
+import java.util.concurrent.Executors
 
 /**
  * System NotificationListenerService routing notifications cleanly into three independent modules:
@@ -39,7 +40,12 @@ class RideNotificationListener : NotificationListenerService() {
     private var mediaTracker: MediaSessionTracker? = null
     private lateinit var turnIconReader: MapsTurnIconReader
     private val navRouteTracker = NavRouteTracker()
+    private val iconWarmExecutor = Executors.newSingleThreadExecutor()
     private var pendingNavClear: Runnable? = null
+    private var navStaleWatchdog: Runnable? = null
+    private var replayRunnable: Runnable? = null
+    private var replayAttempts: Int = 0
+    private var replayActiveCheck: (() -> Boolean)? = null
 
     private var activeNavKey: String? = null
     private var activeNavPackage: String? = null
@@ -53,8 +59,13 @@ class RideNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        instance = this
+        listenerBound = true
         RideStateStore.setNotificationAccessEnabled(true)
         RideStateStore.log("SYS", "NotificationListener connected (Nav Icons, Calls & Media ready)")
+
+        // Pre-warm Google Maps maneuver drawable templates off the binder thread.
+        runCatching { iconWarmExecutor.execute { runCatching { turnIconReader.warmUp() } } }
 
         val tracker = mediaTracker ?: MediaSessionTracker(
             applicationContext,
@@ -75,11 +86,22 @@ class RideNotificationListener : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        listenerBound = false
+        if (instance === this) instance = null
+        pendingNavClear?.let { handler.removeCallbacks(it) }
+        navStaleWatchdog?.let { handler.removeCallbacks(it) }
+        replayRunnable?.let { handler.removeCallbacks(it) }
         RideStateStore.setMediaControlObserver(null)
         mediaTracker?.stop()
         RideStateStore.setNotificationAccessEnabled(false)
-        RideStateStore.log("SYS", "NotificationListener disconnected")
+        RideStateStore.log("SYS", "NotificationListener disconnected — requesting rebind")
+        requestRebind(applicationContext)
         super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        runCatching { iconWarmExecutor.shutdownNow() }
+        super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -228,6 +250,7 @@ class RideNotificationListener : NotificationListenerService() {
         activeNavPackage = sbn.packageName
         pendingNavClear?.let { handler.removeCallbacks(it) }
         pendingNavClear = null
+        scheduleNavStaleWatchdog(sbn.packageName)
 
         if (prev == null ||
             prev.distanceToTurnMeters != step.distanceToTurnMeters ||
@@ -350,12 +373,88 @@ class RideNotificationListener : NotificationListenerService() {
         }
     }
 
+    private fun scheduleNavStaleWatchdog(pkg: String) {
+        navStaleWatchdog?.let { handler.removeCallbacks(it) }
+        val task = Runnable {
+            if (!hasLiveNavNotification(pkg)) {
+                activeNavKey = null
+                activeNavPackage = null
+                navRouteTracker.reset()
+                RideStateStore.setActiveNav(null)
+                RideStateStore.log("SYS", "Navigation cleared (180s screen-off watchdog)")
+            } else {
+                scheduleNavStaleWatchdog(pkg)
+            }
+        }
+        navStaleWatchdog = task
+        handler.postDelayed(task, NAV_STALE_WATCHDOG_MS)
+    }
+
+    private fun startReconnectReplay(isScooterStillActive: () -> Boolean) {
+        replayRunnable?.let { handler.removeCallbacks(it) }
+        replayAttempts = 0
+        replayActiveCheck = isScooterStillActive
+
+        val task = object : Runnable {
+            override fun run() {
+                val stillActive = replayActiveCheck?.invoke() ?: true
+                if (!stillActive) {
+                    replayRunnable = null
+                    return
+                }
+                val current = runCatching { activeNotifications }.getOrNull()
+                mediaTracker?.refreshNow(current)
+                current?.forEach { inspectNotification(it) }
+
+                val nav = RideStateStore.state.value.activeNav
+                val hasUsableRoute = nav != null && nav.distanceToTurnMeters >= 0
+                if (!hasUsableRoute && replayAttempts < REPLAY_MAX_ATTEMPTS) {
+                    replayAttempts++
+                    handler.postDelayed(this, REPLAY_RETRY_MS)
+                } else {
+                    replayRunnable = null
+                }
+            }
+        }
+        replayRunnable = task
+        handler.post(task)
+    }
+
     companion object {
+        private const val NAV_STALE_WATCHDOG_MS = 180_000L
+        private const val REPLAY_RETRY_MS = 2_000L
+        private const val REPLAY_MAX_ATTEMPTS = 30
+
+        @Volatile
+        private var instance: RideNotificationListener? = null
+        @Volatile
+        private var listenerBound: Boolean = false
+
         fun isAccessEnabled(context: Context): Boolean {
             val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
                 ?: return false
             val target = ComponentName(context, RideNotificationListener::class.java).flattenToString()
             return flat.split(":").any { it.equals(target, ignoreCase = true) }
+        }
+
+        fun requestRebind(context: Context) {
+            if (listenerBound || !isAccessEnabled(context)) return
+            runCatching {
+                requestRebind(ComponentName(context, RideNotificationListener::class.java))
+                RideStateStore.log("SYS", "NotificationListener rebind requested")
+            }.onFailure { err ->
+                RideStateStore.log("SYS", "NotificationListener rebind skipped: ${err.message}")
+            }
+        }
+
+        /**
+         * Persistently replays live shade notifications (Maps/Calls/Media) upon BLE connect/reconnect.
+         * Retries every 2s up to 60s when Maps is momentarily silent or mid-repost (`TVSRideCompanion`).
+         */
+        fun replayActiveOnConnect(context: Context, isScooterStillActive: () -> Boolean) {
+            requestRebind(context)
+            val listener = instance ?: return
+            listener.startReconnectReplay(isScooterStillActive)
         }
     }
 }

@@ -30,10 +30,12 @@ class HandlebarSwitchRouter(
 ) {
     private val gestureTracker = ClusterSwitchGestureTracker()
     private var lastSwCode: Int = 0
+    private var awaitNeutralAfterCall: Boolean = false
     private var pollJob: Job? = null
 
     fun reset() {
         lastSwCode = 0
+        awaitNeutralAfterCall = false
         pollJob?.cancel()
         pollJob = null
         gestureTracker.reset()
@@ -60,6 +62,11 @@ class HandlebarSwitchRouter(
 
         // Priority 1: Dedicated call buttons (1/2/3) OR any switch press during an active/ringing call.
         if (callPhase != CallPhase.IDLE || (action != null && action != ClusterSwitchAction.VOICE_ASSIST)) {
+            if (swCode != 0) {
+                awaitNeutralAfterCall = true
+            } else {
+                awaitNeutralAfterCall = false
+            }
             if (swCode != 0 && swCode != prevSwCode && action != null) {
                 gestureTracker.reset()
                 if (action == ClusterSwitchAction.VOICE_ASSIST &&
@@ -77,6 +84,15 @@ class HandlebarSwitchRouter(
                 )
                 executeCallOrAssistDecision(decision, "Switch ${action.label}")
             } else if (swCode == 0) {
+                gestureTracker.onSwitchSample(0, settings.scooterButtonMode)
+            }
+            return
+        }
+
+        // If switch 4 stayed latched while a call ended, wait for release (0) before starting idle gestures.
+        if (awaitNeutralAfterCall) {
+            if (swCode == 0) {
+                awaitNeutralAfterCall = false
                 gestureTracker.onSwitchSample(0, settings.scooterButtonMode)
             }
             return

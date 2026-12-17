@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
@@ -52,6 +53,16 @@ class ScooterBleTransport(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val writeMutex = Mutex()
     private val stateLock = Any()
+
+    @Volatile
+    var onGattReady: (() -> Unit)? = null
+
+    private var scanTimeoutRunnable: Runnable? = null
+    private var connectTimeoutRunnable: Runnable? = null
+    private var mtuFallbackRunnable: Runnable? = null
+    private var cccdFallbackRunnable: Runnable? = null
+    private var discoverRetryRunnable: Runnable? = null
+    private var passiveScanCallback: ScanCallback? = null
 
     private val _inboundFrames = MutableSharedFlow<ByteArray>(
         extraBufferCapacity = 256,
@@ -146,12 +157,17 @@ class ScooterBleTransport(
             false
         }
         if (scanStarted) {
-            mainHandler.postDelayed({ stopScan() }, durationMs)
+            scanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            val stopTask = Runnable { stopScan() }
+            scanTimeoutRunnable = stopTask
+            mainHandler.postDelayed(stopTask, durationMs)
         }
     }
 
     @SuppressLint("MissingPermission")
     fun stopScan() {
+        scanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        scanTimeoutRunnable = null
         if (!isScanning) return
         isScanning = false
         runCatching { scanCallback?.let { adapter?.bluetoothLeScanner?.stopScan(it) } }
@@ -162,8 +178,51 @@ class ScooterBleTransport(
     }
 
     @SuppressLint("MissingPermission")
+    fun startPassiveWakeScan(address: String, onTargetSeen: () -> Unit): Boolean {
+        stopPassiveWakeScan()
+        val scanner = adapter?.bluetoothLeScanner ?: return false
+        if (adapter?.isEnabled != true || address.isBlank()) return false
+
+        val filter = ScanFilter.Builder()
+            .setDeviceAddress(address.uppercase(java.util.Locale.ROOT))
+            .build()
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+            .build()
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                stopPassiveWakeScan()
+                RideStateStore.log("SYS", "Passive BLE filter spotted $address (RSSI ${result.rssi})")
+                onTargetSeen()
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                passiveScanCallback = null
+                RideStateStore.log("SYS", "Passive BLE scan failed code=$errorCode")
+            }
+        }
+        return runCatching {
+            scanner.startScan(listOf(filter), settings, cb)
+            passiveScanCallback = cb
+            RideStateStore.log("SYS", "Passive low-power ScanFilter standby armed for $address")
+            true
+        }.getOrElse {
+            passiveScanCallback = null
+            false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun stopPassiveWakeScan() {
+        val cb = passiveScanCallback ?: return
+        passiveScanCallback = null
+        runCatching { adapter?.bluetoothLeScanner?.stopScan(cb) }
+    }
+
+    @SuppressLint("MissingPermission")
     fun connect(address: String, displayName: String?): Boolean {
         stopScan()
+        stopPassiveWakeScan()
         val a = adapter ?: return false
         if (!a.isEnabled) return false
 
@@ -186,7 +245,8 @@ class ScooterBleTransport(
         }.getOrNull()
         val activeGatt = gatt
         if (activeGatt != null) {
-            mainHandler.postDelayed({
+            connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            val timeoutTask = Runnable {
                 val timedOut = synchronized(stateLock) {
                     gatt === activeGatt && !descriptorReady && !manualDisconnect
                 }
@@ -195,17 +255,19 @@ class ScooterBleTransport(
                     closeGatt(activeGatt)
                     onUnexpectedDrop(-2)
                 }
-            }, 15_000L)
+            }
+            connectTimeoutRunnable = timeoutTask
+            mainHandler.postDelayed(timeoutTask, 15_000L)
         }
         return activeGatt != null
     }
 
     @SuppressLint("MissingPermission")
-    fun reEnableNotifications(): Boolean {
-        val g = gatt ?: return false
-        val nChar = pendingNotifyChar ?: return false
+    suspend fun reEnableNotifications(): Boolean = writeMutex.withLock {
+        val g = gatt ?: return@withLock false
+        val nChar = pendingNotifyChar ?: return@withLock false
         val notifyOk = runCatching { g.setCharacteristicNotification(nChar, true) }.getOrDefault(false)
-        val cccd = nChar.getDescriptor(SmartXonnectGatt.CCCD_UUID) ?: return notifyOk
+        val cccd = nChar.getDescriptor(SmartXonnectGatt.CCCD_UUID) ?: return@withLock notifyOk
         val cccdValue = if ((nChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
             BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         } else {
@@ -221,7 +283,7 @@ class ScooterBleTransport(
                 g.writeDescriptor(cccd)
             }
         }.getOrDefault(false)
-        return notifyOk && written
+        notifyOk && written
     }
 
     @SuppressLint("MissingPermission")
@@ -237,11 +299,19 @@ class ScooterBleTransport(
     @SuppressLint("MissingPermission")
     suspend fun disconnect() {
         manualDisconnect = true
+        stopPassiveWakeScan()
         writeMutex.withLock {
             gatt?.let { closeGatt(it) }
         }
         RideStateStore.setConnection(ConnectionState.DISCONNECTED, note = "Disconnected")
         RideStateStore.log("SYS", "Manual disconnect complete")
+    }
+
+    @SuppressLint("MissingPermission")
+    fun closeImmediate() {
+        manualDisconnect = true
+        stopPassiveWakeScan()
+        gatt?.let { closeGatt(it) }
     }
 
     @SuppressLint("MissingPermission")
@@ -335,7 +405,8 @@ class ScooterBleTransport(
                 return WriteAttempt(false, null, "type=$writeType initStatus=$initCode")
             }
 
-            val cbStatus = withTimeoutOrNull(750L) { deferred.await() }
+            val waitTimeoutMs = if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) 350L else 750L
+            val cbStatus = withTimeoutOrNull(waitTimeoutMs) { deferred.await() }
             return when {
                 cbStatus == BluetoothGatt.GATT_SUCCESS -> WriteAttempt(true, cbStatus, "ok")
                 cbStatus == null && writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE -> {
@@ -369,9 +440,20 @@ class ScooterBleTransport(
         else -> "UNKNOWN($state)"
     }
 
+    private fun clearGattTimers() {
+        connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        connectTimeoutRunnable = null
+        mtuFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        mtuFallbackRunnable = null
+        cccdFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        cccdFallbackRunnable = null
+        discoverRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        discoverRetryRunnable = null
+    }
+
     @SuppressLint("MissingPermission")
     private fun closeGatt(g: BluetoothGatt) {
-        mainHandler.removeCallbacksAndMessages(null)
+        clearGattTimers()
         synchronized(stateLock) {
             if (gatt === g) {
                 writeChar = null
@@ -423,15 +505,16 @@ class ScooterBleTransport(
         }.getOrDefault(false)
 
         RideStateStore.log("SYS", "CCCD enable write started=$cccdStarted (notifySet=$notifyOk)")
-        if (cccdStarted) {
-            mainHandler.postDelayed({
-                completeGattReady(g, cccdOk = false, reason = "CCCD timeout fallback")
-            }, 1500L)
-        } else {
-            mainHandler.postDelayed({
-                completeGattReady(g, cccdOk = false, reason = "CCCD write rejected")
-            }, 100L)
+        cccdFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        val fallbackTask = Runnable {
+            completeGattReady(
+                g,
+                cccdOk = false,
+                reason = if (cccdStarted) "CCCD timeout fallback" else "CCCD write rejected",
+            )
         }
+        cccdFallbackRunnable = fallbackTask
+        mainHandler.postDelayed(fallbackTask, if (cccdStarted) 1500L else 100L)
     }
 
     @SuppressLint("MissingPermission")
@@ -443,7 +526,7 @@ class ScooterBleTransport(
             descriptorReady = true
             writeChar = wChar
         }
-        mainHandler.removeCallbacksAndMessages(null)
+        clearGattTimers()
         runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED) }
         val bond = runCatching { bondStateName(g.device.bondState) }.getOrDefault("?")
         RideStateStore.setConnection(
@@ -454,6 +537,7 @@ class ScooterBleTransport(
             "SYS",
             "SmartXonnect GATT ready ($reason, bond=$bond, writeProps=0x${wChar.properties.toString(16)})",
         )
+        onGattReady?.invoke()
     }
 
     @SuppressLint("MissingPermission")
@@ -475,15 +559,17 @@ class ScooterBleTransport(
                     val ok = runCatching { g.discoverServices() }.getOrDefault(false)
                     if (!ok) {
                         RideStateStore.log("SYS", "discoverServices() immediate start failed, retrying...")
-                        mainHandler.postDelayed({
+                        val retryTask = Runnable {
                             if (gatt === g) runCatching { g.discoverServices() }
-                        }, 300L)
+                        }
+                        discoverRetryRunnable = retryTask
+                        mainHandler.postDelayed(retryTask, 300L)
                     }
                 }
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 val wasManual = manualDisconnect
                 closeGatt(g)
-                RideStateStore.log("SYS", "GATT disconnected (status=$status, manual=$wasManual)")
+                RideStateStore.log("SYS", "GATT disconnected (state=$newState, status=$status, manual=$wasManual)")
                 if (!wasManual) {
                     onUnexpectedDrop(status)
                 }
@@ -529,9 +615,10 @@ class ScooterBleTransport(
                     "requesting MTU ${SmartXonnectGatt.TARGET_MTU}",
             )
             val mtuReq = runCatching { g.requestMtu(SmartXonnectGatt.TARGET_MTU) }.getOrDefault(false)
-            mainHandler.postDelayed({
-                startEnableNotifications(g)
-            }, if (mtuReq) 900L else 50L)
+            mtuFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+            val mtuTask = Runnable { startEnableNotifications(g) }
+            mtuFallbackRunnable = mtuTask
+            mainHandler.postDelayed(mtuTask, if (mtuReq) 900L else 50L)
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {

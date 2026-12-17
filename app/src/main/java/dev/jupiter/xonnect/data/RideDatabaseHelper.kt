@@ -21,9 +21,12 @@ import kotlin.math.abs
  * Zero cloud lock-in. Feature design inspired by `aiyu-ayaan/RideLink`
  * (written cleanly from scratch for JupiterXonnect).
  */
-class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
+class RideDatabaseHelper(
+    context: Context,
+    dbName: String = DB_NAME,
+) : SQLiteOpenHelper(
     context.applicationContext,
-    DB_NAME,
+    dbName,
     null,
     DB_VERSION,
 ) {
@@ -100,6 +103,7 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_rides_start ON $TABLE_RIDES(start_time_ms DESC)")
+        db.execSQL("CREATE INDEX idx_rides_csv_path ON $TABLE_RIDES(csv_log_path)")
 
         db.execSQL(
             """
@@ -142,9 +146,11 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 4) {
             runCatching { db.execSQL("ALTER TABLE $TABLE_RIDES ADD COLUMN min_engine_temp_c INTEGER") }
         }
+        if (oldVersion < 5) {
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_rides_csv_path ON $TABLE_RIDES(csv_log_path)") }
+        }
     }
 
-    @Synchronized
     fun upsertRide(record: RideRecord): Long {
         val cv = ContentValues().apply {
             put("title", record.title)
@@ -221,15 +227,33 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
     }
 
     @Synchronized
-    fun listRides(): List<RideRecord> {
+    fun listRides(limit: Int? = null): List<RideRecord> {
         val out = mutableListOf<RideRecord>()
+        val limitClause = if (limit != null && limit > 0) " LIMIT $limit" else ""
         readableDatabase.rawQuery(
-            "SELECT * FROM $TABLE_RIDES ORDER BY start_time_ms DESC LIMIT 200",
+            "SELECT * FROM $TABLE_RIDES ORDER BY start_time_ms DESC$limitClause",
             null,
         ).use { c ->
             while (c.moveToNext()) out += readRideCursor(c)
         }
         return out
+    }
+
+    @Synchronized
+    fun listCsvPathsAndStartTimes(): Pair<Set<String>, List<Long>> {
+        val paths = HashSet<String>()
+        val starts = ArrayList<Long>()
+        readableDatabase.rawQuery(
+            "SELECT csv_log_path, start_time_ms FROM $TABLE_RIDES",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val p = c.getString(0)?.trim().orEmpty()
+                if (p.isNotBlank()) paths += p
+                starts += c.getLong(1)
+            }
+        }
+        return paths to starts
     }
 
     @Synchronized
@@ -303,12 +327,12 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     @Synchronized
     fun mergeFuelEntries(entries: List<FuelFillEntry>): Triple<Int, Int, Pair<List<FuelFillEntry>, FuelSummaryStats>> {
-        val (existing, _) = listFuelEntries()
+        val workingExisting = listFuelEntries().first.toMutableList()
         var inserted = 0
         var updated = 0
 
         for (incoming in entries) {
-            val match = existing.firstOrNull { ex ->
+            val matchIdx = workingExisting.indexOfFirst { ex ->
                 (incoming.externalId.isNotBlank() && ex.externalId == incoming.externalId) ||
                     (abs(ex.odometerKm - incoming.odometerKm) <= 0.25 &&
                         abs(ex.timestampMs - incoming.timestampMs) <= 120_000L &&
@@ -316,9 +340,13 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     (abs(ex.odometerKm - incoming.odometerKm) <= 0.15 &&
                         sameCalendarDay(ex.timestampMs, incoming.timestampMs))
             }
+            val match = if (matchIdx >= 0) workingExisting[matchIdx] else null
             if (match == null) {
-                writableDatabase.insert(TABLE_FUEL, null, fuelContentValues(incoming))
-                inserted++
+                val newId = writableDatabase.insert(TABLE_FUEL, null, fuelContentValues(incoming))
+                if (newId > 0L) {
+                    workingExisting += incoming.copy(id = newId)
+                    inserted++
+                }
             } else {
                 val mergedPhotos = (match.photoPaths + incoming.photoPaths).distinct()
                 val mergedNotes = match.notes.ifBlank { incoming.notes }
@@ -336,6 +364,12 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
                         put("external_id", mergedExtId)
                     }
                     writableDatabase.update(TABLE_FUEL, cv, "id = ?", arrayOf(match.id.toString()))
+                    workingExisting[matchIdx] = match.copy(
+                        photoPaths = mergedPhotos,
+                        notes = mergedNotes,
+                        city = mergedCity,
+                        externalId = mergedExtId,
+                    )
                     updated++
                 }
             }
@@ -576,7 +610,7 @@ class RideDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "jupiter_xonnect.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
         private const val TABLE_RIDES = "rides"
         private const val TABLE_FUEL = "fuel_logs"
     }

@@ -33,9 +33,9 @@ class RideChartAnalyzerTest {
         val data = RideChartAnalyzer.parseCsvLines(csvRows.asSequence(), targetBuckets = 12)
         assertNotNull(data)
         val d = data!!
-        assertEquals(7, d.sampleCount)
+        assertEquals(6, d.sampleCount)
         assertEquals(56, d.topSpeedKph)
-        assertTrue(d.standingPct > 20f)
+        assertEquals(16.67f, d.standingPct, 0.25f)
         assertTrue(d.movingAvgSpeedKph > d.overallAvgSpeedKph)
         assertEquals(82.0f, d.maxThrottlePct, 0.1f)
         assertTrue(d.coastingMovingPct > 15f)

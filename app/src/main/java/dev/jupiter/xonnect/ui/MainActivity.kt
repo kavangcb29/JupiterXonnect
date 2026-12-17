@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -118,6 +119,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -138,7 +140,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import dev.jupiter.xonnect.backup.GoogleDriveSyncScheduler
 import dev.jupiter.xonnect.ble.ScooterButtonMode
+import dev.jupiter.xonnect.ble.ScooterCompanionHelper
 import dev.jupiter.xonnect.bridges.RideNotificationListener
 import dev.jupiter.xonnect.bridges.RideSnapshotExporter
 import dev.jupiter.xonnect.calls.CallPhase
@@ -147,12 +153,16 @@ import dev.jupiter.xonnect.data.EngineHealthSeverity
 import dev.jupiter.xonnect.data.FuelFillEntry
 import dev.jupiter.xonnect.data.FuelioSyncManager
 import dev.jupiter.xonnect.data.HomeScooterStats
+import dev.jupiter.xonnect.data.MaintenanceItemStatus
+import dev.jupiter.xonnect.data.MaintenanceReminderScheduler
+import dev.jupiter.xonnect.data.ReminderUrgency
 import dev.jupiter.xonnect.data.RideRecord
 import dev.jupiter.xonnect.protocol.ClusterMediaCommand
 import dev.jupiter.xonnect.protocol.JupiterTextSanitizer
 import dev.jupiter.xonnect.protocol.ManeuverResolver
 import dev.jupiter.xonnect.service.RideForegroundService
 import dev.jupiter.xonnect.state.AppUiState
+import dev.jupiter.xonnect.state.BridgeSettings
 import dev.jupiter.xonnect.state.ConnectionState
 import dev.jupiter.xonnect.state.RideStateStore
 import dev.jupiter.xonnect.voice.VoiceAssistantTarget
@@ -181,18 +191,24 @@ private val AppColors = darkColorScheme(
 )
 
 class MainActivity : ComponentActivity() {
+    private val companionHelper = ScooterCompanionHelper(this)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         RideStateStore.loadPrefs(this)
         setContent {
             MaterialTheme(colorScheme = AppColors) {
-                JupiterXonnectApp()
+                JupiterXonnectApp(companionHelper = companionHelper)
             }
         }
     }
 
     override fun onStart() {
         super.onStart()
+        RideNotificationListener.requestRebind(this)
+        MaintenanceReminderScheduler.evaluateAndSchedule(this)
+        GoogleDriveSyncScheduler.syncPeriodicBackup(this, RideStateStore.state.value.settings.driveAutoBackupEnabled)
+        RideStateStore.refreshSystemReadiness(this, RideNotificationListener.isAccessEnabled(this))
         tryAutoConnectOnOpen()
     }
 
@@ -206,7 +222,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        RideStateStore.setManualDisconnectSuppress(false)
     }
 
     private fun tryAutoConnectOnOpen() {
@@ -227,7 +242,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun JupiterXonnectApp() {
+fun JupiterXonnectApp(companionHelper: ScooterCompanionHelper) {
     val context = LocalContext.current
     val state by RideStateStore.state.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -297,11 +312,120 @@ fun JupiterXonnectApp() {
         }
     }
 
+    val coarseLocationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        RideStateStore.refreshSystemReadiness(context, RideNotificationListener.isAccessEnabled(context))
+        if (granted && RideStateStore.state.value.settings.mirrorWeatherAndCityToCluster) {
+            RideForegroundService.sendAction(context, RideForegroundService.ACTION_REFRESH_WEATHER)
+        }
+    }
+
+    val appScope = rememberCoroutineScope()
+    var pendingDriveAction by remember { mutableStateOf<DrivePendingAction?>(null) }
+
+    fun executeDriveWithToken(action: DrivePendingAction, accessToken: String) {
+        when (action) {
+            DrivePendingAction.BACKUP, DrivePendingAction.ENABLE_AUTO -> {
+                RideStateStore.updateSettings(context) { it.copy(driveAutoBackupEnabled = true) }
+                GoogleDriveSyncScheduler.syncPeriodicBackup(context, true)
+                GoogleDriveSyncScheduler.enqueuePostRideBackup(context, accessToken = accessToken, force = true)
+            }
+            DrivePendingAction.RESTORE -> {
+                RideStateStore.setDriveBackupState(inProgress = true, note = "Downloading latest backup from Google Drive...")
+                appScope.launch {
+                    val msg = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val rep = GoogleDriveSyncScheduler.restoreLatestFromDrive(context, accessToken)
+                            GoogleDriveSyncScheduler.syncPeriodicBackup(context, true)
+                            "Restored ${rep.summaryLine()}"
+                        }.getOrElse { "Drive restore failed: ${it.message ?: "unknown"}" }
+                    }
+                    RideStateStore.setDriveBackupState(inProgress = false, note = msg)
+                }
+            }
+        }
+    }
+
+    val driveAuthLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        val action = pendingDriveAction ?: DrivePendingAction.BACKUP
+        pendingDriveAction = null
+        val data = res.data
+        if (res.resultCode != android.app.Activity.RESULT_OK || data == null) {
+            RideStateStore.setDriveBackupState(inProgress = false, note = "Google Drive sign-in canceled")
+            return@rememberLauncherForActivityResult
+        }
+        try {
+            val authResult = Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data)
+            val token = authResult.accessToken
+            if (token.isNullOrBlank()) {
+                RideStateStore.setDriveBackupState(inProgress = false, note = "Drive auth returned no access token")
+            } else {
+                executeDriveWithToken(action, token)
+            }
+        } catch (api: ApiException) {
+            val msg = GoogleDriveSyncScheduler.formatAuthError(api.statusCode, api.message)
+            RideStateStore.setDriveBackupState(inProgress = false, note = msg)
+            RideStateStore.log("SYS", msg)
+        } catch (t: Throwable) {
+            RideStateStore.setDriveBackupState(
+                inProgress = false,
+                note = "Drive sign-in failed: ${t.message ?: "unknown"}",
+            )
+        }
+    }
+
+    fun startDriveAction(action: DrivePendingAction) {
+        RideStateStore.setDriveBackupState(inProgress = true, note = "Checking Google Drive authorization...")
+        Identity.getAuthorizationClient(context)
+            .authorize(GoogleDriveSyncScheduler.buildAuthorizationRequest())
+            .addOnSuccessListener { result ->
+                val pi = result.pendingIntent
+                val token = result.accessToken
+                if (result.hasResolution() && pi != null) {
+                    pendingDriveAction = action
+                    driveAuthLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                } else if (!token.isNullOrBlank()) {
+                    executeDriveWithToken(action, token)
+                } else {
+                    RideStateStore.setDriveBackupState(inProgress = false, note = "Drive auth returned empty result")
+                }
+            }
+            .addOnFailureListener { e ->
+                val msg = if (e is ApiException) {
+                    GoogleDriveSyncScheduler.formatAuthError(e.statusCode, e.message)
+                } else {
+                    "Google Drive auth unavailable: ${e.message ?: "error"}"
+                }
+                RideStateStore.setDriveBackupState(inProgress = false, note = msg)
+                RideStateStore.log("SYS", msg)
+            }
+    }
+
+    fun handleToggleDriveAutoBackup(enabled: Boolean) {
+        if (enabled) {
+            startDriveAction(DrivePendingAction.ENABLE_AUTO)
+        } else {
+            RideStateStore.updateSettings(context) { it.copy(driveAutoBackupEnabled = false) }
+            GoogleDriveSyncScheduler.syncPeriodicBackup(context, false)
+            RideStateStore.setDriveBackupState(inProgress = false, note = "Google Drive auto-backup paused")
+        }
+    }
+
     var showFuelDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (!permissionsGranted) {
             permissionLauncher.launch(requiredPermissions)
+        }
+    }
+
+    LaunchedEffect(state.connectionState, state.settings.savedAddress) {
+        val addr = state.settings.savedAddress
+        if (state.connectionState == ConnectionState.CONNECTED && addr.isNotBlank()) {
+            companionHelper.associateIfNeeded(addr, forcePrompt = false)
         }
     }
 
@@ -462,6 +586,9 @@ fun JupiterXonnectApp() {
                 1 -> TripsAndFuelTab(
                     state = state,
                     onOpenFuelLog = { showFuelDialog = true },
+                    onBackupToDriveNow = { startDriveAction(DrivePendingAction.BACKUP) },
+                    onRestoreFromDrive = { startDriveAction(DrivePendingAction.RESTORE) },
+                    onToggleDriveAutoBackup = ::handleToggleDriveAutoBackup,
                 )
                 2 -> AnalyticsTab(state = state)
                 3 -> EcuDiagnosticsTab(state = state)
@@ -473,6 +600,13 @@ fun JupiterXonnectApp() {
                     onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
                     onRequestCallPermissions = { callPermissionLauncher.launch(callPermissions) },
                     onRequestSmsPermission = { smsPermissionLauncher.launch(arrayOf(Manifest.permission.SEND_SMS)) },
+                    onRequestLocationPermission = { coarseLocationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION) },
+                    onRequestCompanionAssociate = { addr ->
+                        companionHelper.associateIfNeeded(addr, forcePrompt = true)
+                    },
+                    onBackupToDriveNow = { startDriveAction(DrivePendingAction.BACKUP) },
+                    onRestoreFromDrive = { startDriveAction(DrivePendingAction.RESTORE) },
+                    onToggleDriveAutoBackup = ::handleToggleDriveAutoBackup,
                 )
             }
         }
@@ -495,6 +629,7 @@ private fun HomeDashboardTab(
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var latestRideGraphTarget by remember { mutableStateOf<RideRecord?>(null) }
     val homeStats = remember(
         state.telemetry,
@@ -857,8 +992,13 @@ private fun HomeDashboardTab(
                     selected = false,
                     onClick = {
                         val scooterName = state.connectedName ?: state.settings.savedName.ifBlank { "2025 Jupiter 125" }
-                        RideSnapshotExporter.saveSnapshot(context, state.telemetry, scooterName)?.let {
-                            RideSnapshotExporter.shareSnapshot(context, it.second)
+                        scope.launch {
+                            val saved = withContext(Dispatchers.IO) {
+                                RideSnapshotExporter.saveSnapshot(context, state.telemetry, scooterName)
+                            }
+                            if (saved != null) {
+                                RideSnapshotExporter.shareSnapshot(context, saved.second)
+                            }
                         }
                     },
                     leadingIcon = {
@@ -987,6 +1127,50 @@ private fun HomeDashboardTab(
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CockpitMetricTile("Mileage", mileageDisplay, Modifier.weight(1f), CockpitPalette.Emerald)
                             CockpitMetricTile("Top Speed", if (lastRide.maxSpeedKph > 0) "${lastRide.maxSpeedKph} km/h" else "—", Modifier.weight(1f))
+                        }
+                    }
+
+                    val maintOverview = remember(
+                        state.settings.lastServiceOdoKm,
+                        state.settings.serviceIntervalKm,
+                        state.settings.nextServiceDate,
+                        state.settings.insuranceExpiry,
+                        state.settings.pucExpiry,
+                        homeStats.odometerKm,
+                        state.telemetry.serviceReminderDue,
+                    ) {
+                        MaintenanceReminderScheduler.computeOverview(
+                            settings = state.settings,
+                            currentOdoKm = homeStats.odometerKm,
+                            ecuServiceDue = state.telemetry.serviceReminderDue,
+                        )
+                    }
+                    val homeMaintParts = buildList {
+                        add(maintOverview.serviceKmStatus)
+                        maintOverview.serviceDateStatus?.let { add(it) }
+                        if (state.settings.insuranceExpiry.isNotBlank()) add(maintOverview.insuranceStatus)
+                        if (state.settings.pucExpiry.isNotBlank()) add(maintOverview.pucStatus)
+                    }
+                    if (homeMaintParts.isNotEmpty()) {
+                        HorizontalDivider(color = CockpitPalette.BorderSubtle)
+                        Column(
+                            modifier = Modifier.fillMaxWidth().clickable { onOpenTrips() },
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            homeMaintParts.forEach { itemStatus ->
+                                val itemColor = when (itemStatus.urgency) {
+                                    ReminderUrgency.OVERDUE -> CockpitPalette.Coral
+                                    ReminderUrgency.DUE_SOON -> CockpitPalette.Amber
+                                    ReminderUrgency.NORMAL -> CockpitPalette.TextMuted
+                                }
+                                Text(
+                                    text = "${itemStatus.title}: ${itemStatus.subtitle}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = itemColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -1620,6 +1804,12 @@ private fun HomeDashboardTab(
     }
 }
 
+private enum class DrivePendingAction {
+    BACKUP,
+    RESTORE,
+    ENABLE_AUTO,
+}
+
 private enum class RideHistoryFilter(val label: String) {
     ALL("All"),
     STARRED("Starred"),
@@ -1631,6 +1821,9 @@ private enum class RideHistoryFilter(val label: String) {
 private fun TripsAndFuelTab(
     state: AppUiState,
     onOpenFuelLog: () -> Unit,
+    onBackupToDriveNow: () -> Unit,
+    onRestoreFromDrive: () -> Unit,
+    onToggleDriveAutoBackup: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1687,7 +1880,7 @@ private fun TripsAndFuelTab(
                 context.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             RideStateStore.updateSettings(context) { it.copy(fuelioFolderUri = treeUri.toString()) }
-            syncStatusNote = "Syncing Fuelio folder & photos..."
+            syncStatusNote = "Syncing Jupiter Fuelio CSV logs..."
             scope.launch {
                 val msg = withContext(Dispatchers.IO) {
                     runCatching {
@@ -1815,18 +2008,24 @@ private fun TripsAndFuelTab(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                         Icon(
-                            imageVector = if (state.settings.fuelioFolderUri.isNotBlank() || state.settings.fuelioCsvUri.isNotBlank()) {
+                            imageVector = if (state.settings.fuelioFolderUri.isNotBlank() ||
+                                state.settings.fuelioCsvUri.isNotBlank() ||
+                                state.settings.driveAutoBackupEnabled
+                            ) {
                                 Icons.Default.CloudDone
                             } else {
                                 Icons.Default.CloudSync
                             },
                             contentDescription = null,
-                            tint = CockpitPalette.CyanPrimary,
+                            tint = if (state.settings.driveAutoBackupEnabled) CockpitPalette.Emerald else CockpitPalette.CyanPrimary,
                         )
                         Column {
                             Text("Fuelio & Drive Sync", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            val note = syncStatusNote ?: state.settings.lastFuelioSyncSummary.takeIf { it.isNotBlank() }
-                                ?: "Pick folder, CSV, or ZIP backup"
+                            val note = syncStatusNote
+                                ?: state.driveBackupNote.takeIf { it.isNotBlank() }
+                                ?: state.settings.lastDriveBackupSummary.takeIf { it.isNotBlank() }
+                                ?: state.settings.lastFuelioSyncSummary.takeIf { it.isNotBlank() }
+                                ?: "Auto-backup to Drive, folder, CSV, or ZIP"
                             Text(note, style = MaterialTheme.typography.labelSmall, color = CockpitPalette.Emerald, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -1850,10 +2049,10 @@ private fun TripsAndFuelTab(
                             modifier = Modifier.weight(1f),
                         ) { Text("Import CSV") }
                         OutlinedButton(
-                            onClick = { fuelioMultiFileLauncher.launch(arrayOf("text/*", "application/csv", "text/csv", "image/*", "*/*")) },
+                            onClick = { fuelioMultiFileLauncher.launch(arrayOf("text/*", "application/csv", "text/csv", "*/*")) },
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.weight(1f),
-                        ) { Text("Pick Files") }
+                        ) { Text("Pick CSVs") }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
@@ -1932,6 +2131,13 @@ private fun TripsAndFuelTab(
                             Text("Re-sync Linked Fuelio")
                         }
                     }
+                    HorizontalDivider(color = CockpitPalette.BorderSubtle)
+                    GoogleDriveBackupSection(
+                        state = state,
+                        onBackupToDriveNow = onBackupToDriveNow,
+                        onRestoreFromDrive = onRestoreFromDrive,
+                        onToggleDriveAutoBackup = onToggleDriveAutoBackup,
+                    )
                 }
             }
         }
@@ -1940,14 +2146,12 @@ private fun TripsAndFuelTab(
         item {
             ServiceCountdownCard(
                 currentOdoKm = currentOdoKm,
-                lastServiceOdoKm = state.settings.lastServiceOdoKm,
-                intervalKm = state.settings.serviceIntervalKm,
-                insuranceExpiry = state.settings.insuranceExpiry,
-                pucExpiry = state.settings.pucExpiry,
+                settings = state.settings,
                 ecuServiceDue = state.telemetry.serviceReminderDue,
                 onMarkServiced = {
                     val stampOdo = currentOdoKm ?: return@ServiceCountdownCard
                     RideStateStore.updateSettings(context) { it.copy(lastServiceOdoKm = stampOdo) }
+                    MaintenanceReminderScheduler.evaluateAndSchedule(context, overrideOdoKm = stampOdo)
                     syncStatusNote = "Marked serviced at %.1f km".format(Locale.US, stampOdo)
                 },
                 onConfigure = { showServiceDialog = true },
@@ -2051,15 +2255,19 @@ private fun TripsAndFuelTab(
                     }
                     OutlinedButton(
                         onClick = {
-                            val exported = RideStateStore.ensureDatabase(context).exportHistoryCsv(context)
-                            if (exported != null) {
-                                val share = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/csv"
-                                    putExtra(Intent.EXTRA_STREAM, exported.second)
-                                    putExtra(Intent.EXTRA_SUBJECT, "JupiterXonnect Rides & Fuel Export")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            scope.launch {
+                                val exported = withContext(Dispatchers.IO) {
+                                    RideStateStore.ensureDatabase(context).exportHistoryCsv(context)
                                 }
-                                context.startActivity(Intent.createChooser(share, "Share Rides & Fuel CSV"))
+                                if (exported != null) {
+                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/csv"
+                                        putExtra(Intent.EXTRA_STREAM, exported.second)
+                                        putExtra(Intent.EXTRA_SUBJECT, "JupiterXonnect Rides & Fuel Export")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(share, "Share Rides & Fuel CSV"))
+                                }
                             }
                         },
                         shape = RoundedCornerShape(999.dp),
@@ -2128,8 +2336,13 @@ private fun TripsAndFuelTab(
                     onToggleExpand = { expandedRideId = if (expanded) null else ride.id },
                     onViewGraphs = { graphTargetRide = ride },
                     onShareCard = {
-                        RideSnapshotExporter.saveRideSummaryCard(context, ride)?.let {
-                            RideSnapshotExporter.shareSnapshot(context, it.second)
+                        scope.launch {
+                            val saved = withContext(Dispatchers.IO) {
+                                RideSnapshotExporter.saveRideSummaryCard(context, ride)
+                            }
+                            if (saved != null) {
+                                RideSnapshotExporter.shareSnapshot(context, saved.second)
+                            }
                         }
                     },
                     onToggleStar = { RideStateStore.toggleRideStar(context, ride.id) },
@@ -2227,6 +2440,7 @@ private fun TripsAndFuelTab(
 @Composable
 private fun EcuDiagnosticsTab(state: AppUiState) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val t = state.telemetry
     val scooterName = state.connectedName ?: state.settings.savedName.ifBlank { "2025 Jupiter 125 (U566)" }
     val faultCount = listOf(
@@ -2273,9 +2487,13 @@ private fun EcuDiagnosticsTab(state: AppUiState) {
                     ) { Text("Load Sample ECU") }
                     Button(
                         onClick = {
-                            val saved = RideSnapshotExporter.saveSnapshot(context, t, scooterName)
-                            if (saved != null) {
-                                RideSnapshotExporter.shareSnapshot(context, saved.second)
+                            scope.launch {
+                                val saved = withContext(Dispatchers.IO) {
+                                    RideSnapshotExporter.saveSnapshot(context, t, scooterName)
+                                }
+                                if (saved != null) {
+                                    RideSnapshotExporter.shareSnapshot(context, saved.second)
+                                }
                             }
                         },
                         shape = RoundedCornerShape(999.dp),
@@ -2539,15 +2757,17 @@ private fun PhotoThumbnailStrip(
     if (photoPaths.isEmpty()) return
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(photoPaths) { path ->
-            val bmp = remember(path) {
-                runCatching {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
-                }.getOrNull()
+            val bmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, path) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                        BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+                    }.getOrNull()
+                }
             }
             if (bmp != null) {
                 Image(
-                    bitmap = bmp,
+                    bitmap = bmp!!,
                     contentDescription = "Receipt or trip photo",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).clickable { onViewPhoto(path) },
@@ -2571,15 +2791,17 @@ private fun PhotoViewerDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val bmp = remember(photoPath) {
-        runCatching { BitmapFactory.decodeFile(photoPath)?.asImageBitmap() }.getOrNull()
+    val bmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, photoPath) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { BitmapFactory.decodeFile(photoPath)?.asImageBitmap() }.getOrNull()
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(File(photoPath).name) },
         text = {
             if (bmp != null) {
-                Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(340.dp))
+                Image(bitmap = bmp!!, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(340.dp))
             } else {
                 Text("Photo file: $photoPath")
             }
@@ -2678,39 +2900,65 @@ private fun EngineHealthBadge(severity: EngineHealthSeverity, label: String) {
 @Composable
 private fun ServiceCountdownCard(
     currentOdoKm: Double?,
-    lastServiceOdoKm: Double?,
-    intervalKm: Int,
-    insuranceExpiry: String,
-    pucExpiry: String,
+    settings: BridgeSettings,
     ecuServiceDue: Boolean,
     onMarkServiced: () -> Unit,
     onConfigure: () -> Unit,
 ) {
-    val nextDueOdo = lastServiceOdoKm?.let { it + intervalKm }
-    val remainingKm = if (nextDueOdo != null && currentOdoKm != null) nextDueOdo - currentOdoKm else null
-    val progress = if (lastServiceOdoKm != null && currentOdoKm != null && intervalKm > 0) {
-        ((currentOdoKm - lastServiceOdoKm) / intervalKm.toDouble()).toFloat().coerceIn(0f, 1f)
+    val overview = remember(
+        settings.lastServiceOdoKm,
+        settings.serviceIntervalKm,
+        settings.nextServiceDate,
+        settings.insuranceExpiry,
+        settings.pucExpiry,
+        currentOdoKm,
+        ecuServiceDue,
+    ) {
+        MaintenanceReminderScheduler.computeOverview(
+            settings = settings,
+            currentOdoKm = currentOdoKm,
+            ecuServiceDue = ecuServiceDue,
+        )
+    }
+    val nextDueOdo = settings.lastServiceOdoKm?.let { it + settings.serviceIntervalKm }
+    val progress = if (settings.lastServiceOdoKm != null && currentOdoKm != null && settings.serviceIntervalKm > 0) {
+        ((currentOdoKm - settings.lastServiceOdoKm) / settings.serviceIntervalKm.toDouble()).toFloat().coerceIn(0f, 1f)
     } else 0f
-    val isUrgent = ecuServiceDue || (remainingKm != null && remainingKm <= 300.0)
+    val maxUrgency = listOfNotNull(
+        overview.serviceKmStatus.urgency,
+        overview.serviceDateStatus?.urgency,
+        overview.insuranceStatus.urgency,
+        overview.pucStatus.urgency,
+    ).maxByOrNull { it.ordinal } ?: ReminderUrgency.NORMAL
+    val borderColor = when (maxUrgency) {
+        ReminderUrgency.OVERDUE -> CockpitPalette.Coral.copy(alpha = 0.65f)
+        ReminderUrgency.DUE_SOON -> CockpitPalette.Amber.copy(alpha = 0.65f)
+        ReminderUrgency.NORMAL -> CockpitPalette.BorderSubtle
+    }
+    val iconColor = when (maxUrgency) {
+        ReminderUrgency.OVERDUE -> CockpitPalette.Coral
+        ReminderUrgency.DUE_SOON -> CockpitPalette.Amber
+        ReminderUrgency.NORMAL -> CockpitPalette.CyanPrimary
+    }
 
-    CockpitCard(borderColor = if (isUrgent) CockpitPalette.Amber.copy(alpha = 0.6f) else CockpitPalette.BorderSubtle) {
+    CockpitCard(borderColor = borderColor) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Build, contentDescription = null, tint = if (isUrgent) CockpitPalette.Amber else CockpitPalette.CyanPrimary)
+                Icon(Icons.Default.Build, contentDescription = null, tint = iconColor)
                 Column {
                     Text("Service & Maintenance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        text = when {
-                            remainingKm != null && remainingKm <= 0.0 -> "Service overdue by ${"%.0f".format(Locale.US, -remainingKm)} km"
-                            remainingKm != null -> "${"%.0f".format(Locale.US, remainingKm)} km left (due at ${"%.0f".format(Locale.US, nextDueOdo!!)} km)"
-                            else -> "Set last service odo (interval $intervalKm km)"
-                        },
+                        text = "${overview.serviceKmStatus.title} • ${overview.serviceKmStatus.subtitle}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isUrgent) CockpitPalette.Amber else CockpitPalette.TextMuted,
+                        color = when (overview.serviceKmStatus.urgency) {
+                            ReminderUrgency.OVERDUE -> CockpitPalette.Coral
+                            ReminderUrgency.DUE_SOON -> CockpitPalette.Amber
+                            ReminderUrgency.NORMAL -> CockpitPalette.TextMuted
+                        },
                     )
                 }
             }
@@ -2718,23 +2966,88 @@ private fun ServiceCountdownCard(
                 Text("Edit", style = MaterialTheme.typography.labelSmall)
             }
         }
-        if (lastServiceOdoKm != null) {
+        if (settings.lastServiceOdoKm != null) {
             LinearProgressIndicator(
                 progress = { progress },
-                color = if (isUrgent) CockpitPalette.Amber else CockpitPalette.CyanPrimary,
+                color = when (overview.serviceKmStatus.urgency) {
+                    ReminderUrgency.OVERDUE -> CockpitPalette.Coral
+                    ReminderUrgency.DUE_SOON -> CockpitPalette.Amber
+                    ReminderUrgency.NORMAL -> CockpitPalette.CyanPrimary
+                },
                 trackColor = CockpitPalette.TileSurface,
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
             )
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CockpitMetricTile("Insurance Exp", insuranceExpiry.ifBlank { "Not set" }, Modifier.weight(1f))
-            CockpitMetricTile("PUC Exp", pucExpiry.ifBlank { "Not set" }, Modifier.weight(1f))
+        // Proactive Subtext Status Section (Service Odo + Service Date + Insurance + PUC)
+        Surface(
+            color = CockpitPalette.TileSurface,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MaintenanceSubtextRow(
+                    status = overview.serviceKmStatus,
+                    trailingTarget = nextDueOdo?.let { "${"%.0f".format(Locale.US, it)} km" } ?: "${settings.serviceIntervalKm} km int",
+                )
+                overview.serviceDateStatus?.let { svcDate ->
+                    MaintenanceSubtextRow(
+                        status = svcDate,
+                        trailingTarget = settings.nextServiceDate,
+                    )
+                }
+                MaintenanceSubtextRow(
+                    status = overview.insuranceStatus,
+                    trailingTarget = settings.insuranceExpiry.ifBlank { "Unset" },
+                )
+                MaintenanceSubtextRow(
+                    status = overview.pucStatus,
+                    trailingTarget = settings.pucExpiry.ifBlank { "Unset" },
+                )
+            }
         }
         if (currentOdoKm != null) {
             OutlinedButton(onClick = onMarkServiced, shape = RoundedCornerShape(999.dp), modifier = Modifier.fillMaxWidth()) {
                 Text("Mark Serviced Now (%.1f km)".format(Locale.US, currentOdoKm))
             }
         }
+    }
+}
+
+@Composable
+private fun MaintenanceSubtextRow(
+    status: MaintenanceItemStatus,
+    trailingTarget: String,
+) {
+    val accent = when (status.urgency) {
+        ReminderUrgency.OVERDUE -> CockpitPalette.Coral
+        ReminderUrgency.DUE_SOON -> CockpitPalette.Amber
+        ReminderUrgency.NORMAL -> CockpitPalette.TextMuted
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = status.title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (status.urgency == ReminderUrgency.NORMAL) CockpitPalette.TextPrimary else accent,
+            )
+            Text(
+                text = status.subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = trailingTarget,
+            style = tabularMonoStyle(MaterialTheme.typography.labelSmall, accent),
+        )
     }
 }
 
@@ -2751,6 +3064,7 @@ private fun ServiceSettingsDialog(
         )
     }
     var interval by remember { mutableStateOf(state.settings.serviceIntervalKm.toString()) }
+    var nextServiceDate by remember { mutableStateOf(state.settings.nextServiceDate) }
     var insurance by remember { mutableStateOf(state.settings.insuranceExpiry) }
     var puc by remember { mutableStateOf(state.settings.pucExpiry) }
 
@@ -2774,15 +3088,21 @@ private fun ServiceSettingsDialog(
                     singleLine = true,
                 )
                 OutlinedTextField(
+                    value = nextServiceDate,
+                    onValueChange = { nextServiceDate = it },
+                    label = { Text("Next Service Date (YYYY-MM-DD)") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
                     value = insurance,
                     onValueChange = { insurance = it },
-                    label = { Text("Insurance Expiry (e.g. 2027-06-15)") },
+                    label = { Text("Insurance Expiry (YYYY-MM-DD)") },
                     singleLine = true,
                 )
                 OutlinedTextField(
                     value = puc,
                     onValueChange = { puc = it },
-                    label = { Text("PUC Expiry (e.g. 2027-03-01)") },
+                    label = { Text("PUC Expiry (YYYY-MM-DD)") },
                     singleLine = true,
                 )
             }
@@ -2793,10 +3113,12 @@ private fun ServiceSettingsDialog(
                     cur.copy(
                         lastServiceOdoKm = lastOdo.toDoubleOrNull()?.takeIf { it > 0.0 } ?: cur.lastServiceOdoKm,
                         serviceIntervalKm = interval.toIntOrNull()?.coerceIn(500, 10_000) ?: cur.serviceIntervalKm,
+                        nextServiceDate = nextServiceDate.trim(),
                         insuranceExpiry = insurance.trim(),
                         pucExpiry = puc.trim(),
                     )
                 }
+                MaintenanceReminderScheduler.evaluateAndSchedule(context, overrideOdoKm = currentOdoKm)
                 onDismiss()
             }) { Text("Save") }
         },

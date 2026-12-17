@@ -94,13 +94,14 @@ In TVS Connect v8.14.3 (`N360ClusterDataReceiver.captureScreenshot()` and `N251C
 
 | Command | Frame | Payload / Notes |
 | --- | --- | --- |
-| Keepalive + Time + Overspeed + Find Me | `0x5B 0x4A ... 0xFF` | Byte 2 = `(signal << 4) \| iceBattery(0..5)`, byte 3 = overspeed (`120`), bytes 6..9 = 12h clock+AM/PM, byte 17 = Find-Me (`1`), byte 18 = `0x00` padding (no checksum on `JUPITER_U566`), byte 19 = `0xFF` |
-| Nav Control | `0x5A 0x4E ... 0xFF` | Big-endian turn dist (`2..3`), ETA (`4..5`), remaining (`6..8`), pictogram (`9`), rows (`10`), active (`11`); no checksum; refreshed <= 1.5s to stay under cluster watchdog |
-| Nav Text | `0x5B 0x4F <17B> 0xFF` | Sanitized UTF-8, `0x00`-padded, no checksum (`180 ms` before `0x5A 0x4E`) |
+| Keepalive + Time + Overspeed + Find Me | `0x5B 0x4A ... 0xFF` | Byte 2 = `(signal << 4) \| iceBattery(0..5)`, byte 3 = overspeed (`40..200`), byte 4 = ambient temp (`tempC + 40`, opt-in), bytes 6..9 = 12h clock+AM/PM, byte 11 = network type (`0..15`), byte 17 = Find-Me (`1`), byte 18 = `0x00` padding (no checksum on `JUPITER_U566`), byte 19 = `0xFF` |
+| Nav Control | `0x5A 0x4E ... 0xFF` | Big-endian turn dist (`2..3`), ETA (`4..5`), remaining (`6..8`), pictogram (`9`), rows (`10`, `1` on `U566`), active (`11`); no checksum; refreshed <= 1.5s to stay under cluster watchdog |
+| Nav Text | `0x5B 0x4F <17B> 0xFF` | Sanitized UTF-8, `0x00`-padded, no checksum (`180 ms` before `0x5A 0x4E`; `<1000 m` arrow countdown `LFT<- 500M` / `RGT-> NOW`) |
+| Location & Weather *(Opt-in)* | `0x5B 0x5C` / `0x5B 0x5D` | `0x5C` = current city/locality (16B ASCII/UTF-8, no checksum); `0x5D` = Open-Meteo summary e.g. `"26C Clear"` (16B, refreshed every 15 min) |
 | Music / Media Text Rows | `0x5B 0x62` / `0x5B 0x63` | 16-byte `0x00`-padded UTF-8 track title (`0x62`) & artist (`0x63`) + byte-18 checksum + `0xFF`; held when Nav/Calling is active |
 | Music Play/Pause, Volume & Album | `0x5B 0x60` / `0x5B 0x61` / `0x5B 0x65` | `0x60` (`cksum` at `b[18]`): `b[3]` (`0` play, `1` pause, `4` stop), `b[7]` volume `0..100`, optional U577 progress (`b[4]=0x01, [5..6]=curMin:Sec, [12..13]=totMin:Sec`); `0x61` album (16B + `cksum`) |
 | Cluster Greeting | `0x5B 0x52 <17B> 0xFF` | Rider welcome string |
 | Caller ID (`JUPITER_U566` + legacy) | `0x5B 0x43 ... 0xFF` | Single 20-byte sanitized display frame (empty clears banner); 21-byte 3-packet (`0x01`/`0x03`/`0x02`) legacy builder also included |
 | Cluster Brightness | `0x5A 0xF1 ... 0xFF` | Theme-2 `JUPITER_U566`: levels `1..5` -> `0x60, 0x70, 0x80, 0x90, 0xA0` at byte 2, byte 3 = `7`, date at bytes 9..11, `[12]=1, [13]=1`; only sent on user adjustment |
-| Calibration *(Not auto-sent)* | `0x5B 0x73 b2 b1 04 LE32 cksum ... 0xFF` | Commands `9` (iSS wait), `18` (Follow-Me headlamp), `23` (TSL auto-cancel) |
+| Calibration *(Not auto-sent)* | `0x5B 0x73 <cmd> <id> <len> <BE4> <cksum> 00... FF` | Read (`0x05`) / Write (`0x0A`) big-endian right-aligned inside `b[5..8]` with negative-sum checksum at `b[9]`: `9` (iSS wait), `18` (Follow-Me headlamp), `23` (TSL auto-cancel) |
 | Keyless Challenge | `0x9A 0xF2 ...` | **Detect-only** — `JupiterXonnect` never transmits challenge responses or lock/immobilizer commands |

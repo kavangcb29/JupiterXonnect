@@ -133,7 +133,7 @@ class MediaSessionTracker(
                         controls.skipToPrevious()
                         // Many players (Spotify, Apple Music, YT Music) restart the current song
                         // on the first skipToPrevious() when >3.5s in. Re-skip cleanly only if track didn't change.
-                        if (effectivePosMs == null || effectivePosMs > 3_500L) {
+                        if (effectivePosMs != null && effectivePosMs > 3_500L) {
                             mainHandler.postDelayed({
                                 val liveCtrl = snapshotControllers().firstOrNull { it.sessionToken == token }
                                     ?: runCatching { MediaController(context, token) }.getOrNull()
@@ -143,7 +143,7 @@ class MediaSessionTracker(
                                 ) {
                                     runCatching { liveCtrl.transportControls.skipToPrevious() }
                                 }
-                            }, 220L)
+                            }, 320L)
                         }
                     }
                     else -> return false

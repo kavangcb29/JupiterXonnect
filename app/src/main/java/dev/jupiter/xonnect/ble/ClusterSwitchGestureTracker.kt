@@ -123,14 +123,15 @@ class ClusterSwitchGestureTracker(
 
     fun pollTimeout(nowMs: Long = System.currentTimeMillis()): SwitchPressGesture? {
         if (tapCount <= 0 || pendingDeadlineMs <= 0L) return null
-        // Wait while button is actively held down so Long Hold can trigger once confirmed across frames.
+        // Wait while button is actively held down so Long Hold can trigger once confirmed across frames,
+        // unless even the bounded max deadline expired without follow-up telemetry (prevents infinite poll hang).
         if (lastSwCode == VOICE_ASSIST_CODE && pressStartAtMs > 0L && !holdFiredForCurrentPress) {
             if (sustainedHoldSamples >= 2 && (nowMs - pressStartAtMs) >= holdThresholdMs) {
                 holdFiredForCurrentPress = true
                 resetPending()
                 return SwitchPressGesture.LONG_HOLD
             }
-            return null
+            if (nowMs < pendingDeadlineMs) return null
         }
         if (nowMs < pendingDeadlineMs) return null
 
@@ -158,7 +159,7 @@ class ClusterSwitchGestureTracker(
 
     companion object {
         const val VOICE_ASSIST_CODE = 4
-        const val DEFAULT_MULTI_TAP_WINDOW_MS = 1_200L
+        const val DEFAULT_MULTI_TAP_WINDOW_MS = 1_450L
         const val DEFAULT_HOLD_THRESHOLD_MS = 2_400L
 
         fun resolveOutcome(

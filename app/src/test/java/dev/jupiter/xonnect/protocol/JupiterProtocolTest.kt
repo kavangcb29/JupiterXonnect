@@ -372,4 +372,39 @@ class JupiterProtocolTest {
         assertEquals(18, cal.calibrationId)
         assertEquals(20_000, cal.valueBe16)
     }
+
+    @Test
+    fun `calibrationUpdate0x73 encodes multi-byte unsigned big-endian right-aligned values without byte reversal`() {
+        val large = JupiterFrameBuilder.calibrationUpdate0x73(
+            calibrationId = JupiterFrameBuilder.CALIBRATION_ID_ISS_WAIT,
+            value = 131_072, // 0x020000 -> len=3, data4=[0x00, 0x02, 0x00, 0x00]
+        )
+        assertEquals(0x0A, large[2].toInt() and 0xFF)
+        assertEquals(9, large[3].toInt() and 0xFF)
+        assertEquals(3, large[4].toInt() and 0xFF)
+        assertEquals(0x00, large[5].toInt() and 0xFF)
+        assertEquals(0x02, large[6].toInt() and 0xFF)
+        assertEquals(0x00, large[7].toInt() and 0xFF)
+        assertEquals(0x00, large[8].toInt() and 0xFF)
+        val expectedChecksum = (-(0x0A + 9 + 3 + 0x02)) and 0xFF
+        assertEquals(expectedChecksum, large[9].toInt() and 0xFF)
+        assertEquals(0xFF, large[19].toInt() and 0xFF)
+    }
+
+    @Test
+    fun `opt-in location 0x5C and weather 0x5D encode 20-byte ASCII cluster frames`() {
+        val loc = JupiterFrameBuilder.clusterLocation0x5C("Bengaluru")
+        assertEquals(20, loc.size)
+        assertEquals(0x5B, loc[0].toInt() and 0xFF)
+        assertEquals(0x5C, loc[1].toInt() and 0xFF)
+        assertEquals("Bengaluru", String(loc, 2, 9, Charsets.UTF_8))
+        assertEquals(0xFF, loc[19].toInt() and 0xFF)
+
+        val weather = JupiterFrameBuilder.clusterWeather0x5D(26, "Clear")
+        assertEquals(20, weather.size)
+        assertEquals(0x5B, weather[0].toInt() and 0xFF)
+        assertEquals(0x5D, weather[1].toInt() and 0xFF)
+        assertEquals("26C Clear", String(weather, 2, 9, Charsets.UTF_8))
+        assertEquals(0xFF, weather[19].toInt() and 0xFF)
+    }
 }

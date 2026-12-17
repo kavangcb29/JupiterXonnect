@@ -2,6 +2,36 @@
 
 All notable versions of **JupiterXonnect** starting from the initial phone-verified release.
 
+## [0.5.0] - 2026-12-17 *(3-Layer Google Drive Auto-Backup & Jupiter-Only Fuelio CSV Sync)*
+### Added
+- **3-Layer Data Protection & Automatic Cloud Backup (`dev.jupiter.xonnect.backup`, `backup_rules.xml`, `data_extraction_rules.xml`):**
+  - **Layer 1 (Android Auto Backup + Device Transfer):** Enabled `android:allowBackup="true"` with `<cloud-backup>` scoped to `jupiter_xonnect.db` and `jupiter_xonnect_prefs.xml` (safely under Google's 25 MB limit) while keeping `synced_photos/` and `logs/` in `<device-transfer>` for cable phone migrations.
+  - **Layer 2 & 3 (Google Drive REST API v3 + WorkManager):** Added pure `HttpURLConnection` Drive client (`GoogleDriveRestClient`) using `https://www.googleapis.com/auth/drive.file` and `Play Services` `Identity.getAuthorizationClient`, creating a dedicated `JupiterXonnect Backups/` Drive folder with `jupiter_xonnect_backup_latest.zip`, `jupiter_trips_full_ecu.csv`, `fuelio_logs.csv`, and `jupiter_settings.json`. Uses exact fixed-length streaming multipart uploads, temporary `cacheDir` staging, automatic post-ride upload triggers (`finalizeAndPersistActiveRide`), 24h periodic sync (`GoogleDriveBackupWorker`), 1-tap **Restore Drive**, and an in-app **OAuth setup details / Copy SHA-1** helper.
+  - **PC Safety Tooling (`scripts/`):** Added `backup_phone.ps1`, `restore_phone.ps1`, and `safe_install.ps1` (pre-install PC snapshot → unit tests + APK build → in-place `adb install -r -d` → post-install snapshot) so `connectedDebugAndroidTest` uninstalls can never wipe live phone data.
+- **Content-First `"Jupiter"` Fuelio CSV Sync (`FuelioSyncManager`, `RideDatabaseHelper`):**
+  - Inspects each CSV's `## Vehicle` section (`Name`, `Description`, etc.) and filename so only Fuelio logs containing `Jupiter` (including backups stored under generic names like `car-1-sync.csv`) are imported, skipping other vehicles cleanly.
+  - Removed Fuelio receipt photo scanning/downloading/matching so syncing pulls fuel & cost logs cleanly without downloading unrelated images, fixed intra-batch `mergeFuelEntries` duplicates across multiple CSV backups, and tightened ZIP photo matching to `externalId.length >= 4`.
+
+## [0.4.3] - 2026-12-17 *(5-Tab OLED Cockpit UI Overhaul & Proactive Maintenance)*
+### Changed
+- **5-Tab Architecture (`MainActivity`, `AnalyticsTab`, `SettingsTab`, `CockpitComponents`):**
+  - Split the app into **Home**, **Trips**, **Analytics**, **ECU**, and **Settings** tabs using the OLED dark cockpit palette (`#050811` / `#0E1628`) and tabular monospace telemetry gauges.
+  - **Home:** Consolidated Digital Cluster summary (with persistent `HomeScooterStats` odometer even offline), Navigation HUD mirror, Now Playing & Handlebar Audio/Voice controls, and Call banner.
+  - **Trips:** Dedicated ride history, Search/Filter chips, Fuel Economy summary, Service & Maintenance countdown card, and Fuelio / Google Drive sync panel.
+  - **Analytics (`AnalyticsTab`):** Dedicated Weekly, Monthly, and Per-Day telemetry trend charts + 1 Hz single-ride interactive scrubber charts (`RideTelemetryCharts`, `RideChartAnalyzer`).
+  - **Settings (`SettingsTab`):** Unified hub hosting Bluetooth Scooter scanning/pairing, `6/6` Phone Readiness checks (Bluetooth, Notification Access, Phone/Call, SMS, Appear on Top, Unrestricted Battery + `CompanionDeviceManager` prompt), Voice/Media/Nav preferences, Cluster Calibration, Service + Insurance/PUC expiry dates, Google Drive Auto-Backup, and an inner **Live BLE Frame Logs** subpage.
+- **Proactive Maintenance & Insurance/PUC Notifications (`MaintenanceReminderScheduler`):** Schedules threshold-crossed local notifications for upcoming odometer/date service, insurance expiry, and PUC expiry.
+
+## [0.4.2] - 2026-12-17 *(Deep Research Audit, Zero-Wakelock Standby & P0 Protocol Fixes)*
+### Fixed & Added
+- **Parked Battery Drain & Fast Reconnect (`ScooterBleTransport`, `ScooterCompanionManager`, `RideForegroundService`):**
+  - Scoped `PARTIAL_WAKE_LOCK` strictly to active GATT links (2h safety ceiling, immediately released on disconnect), dropping into zero-wakelock standby backed by hardware `BluetoothLeScanFilter` + Android `CompanionDeviceManager` presence observer (`ScooterCompanionDeviceService`) that auto-wakes on key-on.
+  - Added immediate `30 ms` post-CCCD fast-connect handshake (`0x5B 0x4A` + `0x5B 0x52` + active Nav/Call/Media replay) and `RideNotificationListener.requestRebind()` self-healing.
+- **P0 Correctness & Data Integrity (`RideDatabaseHelper`, `file_paths.xml`, `HandlebarSwitchRouter`, `JupiterFrameBuilder`):**
+  - Removed the `LIMIT 200` cap from `RideDatabaseHelper.listRides()` and truncated CSV exports; added `synced_photos/` to `file_paths.xml` to fix photo sharing; fixed `HandlebarSwitchRouter` call-end switch release edge latch (`wasCallPhaseActive`); fixed `calibrationUpdate0x73()` big-endian right-aligned payload encoding; set `rows=1` on `NavClusterSender` with `<1000m` arrow countdowns.
+- **Live Phone Telemetry & Opt-In Cluster Weather (`PhoneStatusTelemetryProvider`, `JupiterFrameBuilder`):**
+  - Populated live cellular signal level, network type (`2G..5G`), and phone battery buckets in `0x5B 0x4A` alongside opt-in coarse-location city (`0x5B 0x5C`), weather summary (`0x5B 0x5D`), and ambient temp (`0x5B 0x4A[4]`) via Open-Meteo (`docs/RESEARCH_REPORT.md`).
+
 ## [0.4.1] - 2026-12-17 *(Nav, Calling, Voice Assistant & Songs Primary Architecture Overhaul)*
 ### Changed
 - **Cleanly Separated 4-Section Architecture & UI (`nav.*`, `calls.*`, `voice.*`, `MediaSessionTracker`):**

@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="snapshots" path="snapshots/" />
     <external-files-path name="logs" path="logs/" />
+    <files-path name="synced_photos" path="synced_photos/" />
 </paths>

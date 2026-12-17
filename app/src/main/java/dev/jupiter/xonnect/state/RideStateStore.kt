@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import dev.jupiter.xonnect.backup.GoogleDriveSyncScheduler
 import dev.jupiter.xonnect.ble.ScooterButtonMode
 import dev.jupiter.xonnect.calls.CallControlManager
 import dev.jupiter.xonnect.calls.ExtractedCallNotification
@@ -157,10 +158,19 @@ data class BridgeSettings(
     val fuelioFolderUri: String = "",
     val fuelioCsvUri: String = "",
     val lastFuelioSyncSummary: String = "",
+    val driveAutoBackupEnabled: Boolean = false,
+    val lastDriveBackupAtMs: Long = 0L,
+    val lastDriveBackupSummary: String = "",
+    val driveFolderId: String = "",
+    val driveZipFileId: String = "",
+    val driveTripsCsvFileId: String = "",
+    val driveFuelCsvFileId: String = "",
     val lastServiceOdoKm: Double? = null,
     val serviceIntervalKm: Int = 3000,
+    val nextServiceDate: String = "",
     val insuranceExpiry: String = "",
     val pucExpiry: String = "",
+    val mirrorWeatherAndCityToCluster: Boolean = false,
     val followMeHeadlampSec: Int = 20,
     val issWaitMs: Int = 5000,
     val tslAutoCancelEnabled: Boolean = true,
@@ -184,6 +194,14 @@ data class AppUiState(
     val batteryUnrestricted: Boolean = false,
     val callControlPermissionGranted: Boolean = false,
     val sendSmsPermissionGranted: Boolean = false,
+    val companionSupported: Boolean = false,
+    val companionAssociated: Boolean = false,
+    val coarseLocationGranted: Boolean = false,
+    val weatherCity: String = "",
+    val weatherTempC: Int? = null,
+    val weatherLabel: String = "",
+    val driveBackupInProgress: Boolean = false,
+    val driveBackupNote: String = "",
     val authChallengeHex: String? = null,
     val lastCalibrationReply: String? = null,
     val lastGestureLabel: String? = null,
@@ -312,12 +330,14 @@ object RideStateStore {
         val db = ensureDatabase(context)
         db.renameRide(rideId, title)
         refreshAnalyticsFromDb(db)
+        GoogleDriveSyncScheduler.enqueuePostRideBackup(context)
     }
 
     fun deleteRide(context: Context, rideId: Long) {
         val db = ensureDatabase(context)
         db.deleteRide(rideId)
         refreshAnalyticsFromDb(db)
+        GoogleDriveSyncScheduler.enqueuePostRideBackup(context)
     }
 
     fun addFuelFill(context: Context, entry: FuelFillEntry) {
@@ -333,12 +353,14 @@ object RideStateStore {
                 settings = nextSettings,
             )
         }
+        GoogleDriveSyncScheduler.enqueuePostRideBackup(context)
     }
 
     fun deleteFuelFill(context: Context, id: Long) {
         val db = ensureDatabase(context)
         val (fuels, summary) = db.deleteFuelEntry(id)
         _state.update { it.copy(fuelLogs = fuels, fuelSummary = summary) }
+        GoogleDriveSyncScheduler.enqueuePostRideBackup(context)
     }
 
     fun attachPhotosToRide(context: Context, rideId: Long, uris: List<android.net.Uri>): Int {
@@ -347,6 +369,7 @@ object RideStateStore {
         val db = ensureDatabase(context)
         db.addRidePhotos(rideId, copied)
         refreshAnalyticsFromDb(db)
+        GoogleDriveSyncScheduler.enqueuePostRideBackup(context)
         return copied.size
     }
 
@@ -356,6 +379,7 @@ object RideStateStore {
         val db = ensureDatabase(context)
         val (fuels, summary) = db.addFuelPhotos(fuelId, copied)
         _state.update { it.copy(fuelLogs = fuels, fuelSummary = summary) }
+        GoogleDriveSyncScheduler.enqueuePostRideBackup(context)
         return copied.size
     }
 
@@ -457,6 +481,15 @@ object RideStateStore {
         PrefsStore.saveTelemetrySnapshot(context, snap)
     }
 
+    fun setDriveBackupState(inProgress: Boolean, note: String) {
+        _state.update {
+            it.copy(
+                driveBackupInProgress = inProgress,
+                driveBackupNote = note,
+            )
+        }
+    }
+
     fun setActiveNav(nav: ParsedNavStep?) {
         _state.update { it.copy(activeNav = nav) }
     }
@@ -498,6 +531,15 @@ object RideStateStore {
             PackageManager.PERMISSION_GRANTED
         val hasSms = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) ==
             PackageManager.PERMISSION_GRANTED
+        val hasCoarseLoc = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val cdmSupported = dev.jupiter.xonnect.ble.ScooterCompanionSupport.isHardwareSupported(context)
+        val cdmAssoc = dev.jupiter.xonnect.ble.ScooterCompanionSupport.isAssociated(
+            context,
+            _state.value.settings.savedAddress,
+        )
         _state.update {
             it.copy(
                 notificationAccessEnabled = notificationAccessEnabled,
@@ -506,6 +548,19 @@ object RideStateStore {
                 batteryUnrestricted = unrestricted,
                 callControlPermissionGranted = hasPhone && hasAnswer && hasCallLog && hasContacts,
                 sendSmsPermissionGranted = hasSms,
+                companionSupported = cdmSupported,
+                companionAssociated = cdmAssoc,
+                coarseLocationGranted = hasCoarseLoc,
+            )
+        }
+    }
+
+    fun updateWeatherPreview(city: String, tempC: Int, label: String) {
+        _state.update {
+            it.copy(
+                weatherCity = city,
+                weatherTempC = tempC,
+                weatherLabel = label,
             )
         }
     }
@@ -580,12 +635,21 @@ object PrefsStore {
             fuelioFolderUri = p.getString("fuelio_folder_uri", "") ?: "",
             fuelioCsvUri = p.getString("fuelio_csv_uri", "") ?: "",
             lastFuelioSyncSummary = p.getString("fuelio_sync_summary", "") ?: "",
+            driveAutoBackupEnabled = p.getBoolean("drive_auto_backup", false),
+            lastDriveBackupAtMs = p.getLong("drive_last_backup_ms", 0L),
+            lastDriveBackupSummary = p.getString("drive_last_summary", "") ?: "",
+            driveFolderId = p.getString("drive_folder_id", "") ?: "",
+            driveZipFileId = p.getString("drive_zip_id", "") ?: "",
+            driveTripsCsvFileId = p.getString("drive_trips_csv_id", "") ?: "",
+            driveFuelCsvFileId = p.getString("drive_fuel_csv_id", "") ?: "",
             lastServiceOdoKm = if (p.contains("last_service_odo_bits")) {
                 Double.fromBits(p.getLong("last_service_odo_bits", 0L))
             } else null,
             serviceIntervalKm = p.getInt("service_interval_km", 3000).coerceIn(500, 10_000),
+            nextServiceDate = p.getString("next_service_date", "") ?: "",
             insuranceExpiry = p.getString("insurance_expiry", "") ?: "",
             pucExpiry = p.getString("puc_expiry", "") ?: "",
+            mirrorWeatherAndCityToCluster = p.getBoolean("mirror_weather_city", false),
             followMeHeadlampSec = p.getInt("follow_me_sec", 20).coerceIn(10, 30),
             issWaitMs = p.getInt("iss_wait_ms", 5000).coerceIn(1000, 30_000),
             tslAutoCancelEnabled = p.getBoolean("tsl_auto_cancel", true),
@@ -616,6 +680,13 @@ object PrefsStore {
             .putString("fuelio_folder_uri", s.fuelioFolderUri)
             .putString("fuelio_csv_uri", s.fuelioCsvUri)
             .putString("fuelio_sync_summary", s.lastFuelioSyncSummary)
+            .putBoolean("drive_auto_backup", s.driveAutoBackupEnabled)
+            .putLong("drive_last_backup_ms", s.lastDriveBackupAtMs)
+            .putString("drive_last_summary", s.lastDriveBackupSummary)
+            .putString("drive_folder_id", s.driveFolderId)
+            .putString("drive_zip_id", s.driveZipFileId)
+            .putString("drive_trips_csv_id", s.driveTripsCsvFileId)
+            .putString("drive_fuel_csv_id", s.driveFuelCsvFileId)
             .apply {
                 if (s.lastServiceOdoKm != null) {
                     putLong("last_service_odo_bits", java.lang.Double.doubleToRawLongBits(s.lastServiceOdoKm))
@@ -624,12 +695,33 @@ object PrefsStore {
                 }
             }
             .putInt("service_interval_km", s.serviceIntervalKm)
+            .putString("next_service_date", s.nextServiceDate)
             .putString("insurance_expiry", s.insuranceExpiry)
             .putString("puc_expiry", s.pucExpiry)
+            .putBoolean("mirror_weather_city", s.mirrorWeatherAndCityToCluster)
             .putInt("follow_me_sec", s.followMeHeadlampSec)
             .putInt("iss_wait_ms", s.issWaitMs)
             .putBoolean("tsl_auto_cancel", s.tslAutoCancelEnabled)
             .apply()
+    }
+
+    fun wasCompanionAsked(context: Context, address: String): Boolean {
+        if (address.isBlank()) return false
+        val p = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val set = p.getStringSet("cdm_asked_addrs", emptySet()).orEmpty()
+        return set.any { it.equals(address, ignoreCase = true) }
+    }
+
+    fun markCompanionAsked(context: Context, address: String, asked: Boolean) {
+        if (address.isBlank()) return
+        val p = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val next = p.getStringSet("cdm_asked_addrs", emptySet()).orEmpty().toMutableSet()
+        if (asked) {
+            next += address.uppercase(Locale.US)
+        } else {
+            next.removeAll { it.equals(address, ignoreCase = true) }
+        }
+        p.edit().putStringSet("cdm_asked_addrs", next).apply()
     }
 
     fun loadTelemetrySnapshot(context: Context): LastScooterSnapshot? {

@@ -1,6 +1,5 @@
 package dev.jupiter.xonnect.protocol
 
-import java.math.BigInteger
 import java.util.Calendar
 import kotlin.math.ceil
 
@@ -131,6 +130,20 @@ object JupiterFrameBuilder {
      * `0x5B 0x63` custom text row 2 (up to 17 bytes).
      */
     fun textRow2_0x63(text: String): ByteArray = textFrame20(OutboundPacketId.TEXT_ROW_2, text)
+
+    /**
+     * `0x5B 0x5C` current city / locality string (opt-in weather/location bridge, verified in `ntorq-console` & `TVS-Ronin-App`).
+     */
+    fun clusterLocation0x5C(city: String): ByteArray =
+        textFrame20(OutboundPacketId.WEATHER_LOCATION, city, maxPayloadBytes = 16, withChecksum = false)
+
+    /**
+     * `0x5B 0x5D` weather summary string (e.g. `"26C Clear"`, opt-in weather bridge, verified in `ntorq-console`).
+     */
+    fun clusterWeather0x5D(tempC: Int, conditionLabel: String): ByteArray {
+        val label = "${tempC}C ${conditionLabel.trim()}".trim()
+        return textFrame20(OutboundPacketId.WEATHER_TEXT, label, maxPayloadBytes = 16, withChecksum = false)
+    }
 
     /**
      * `0x5B 0x52` cluster greeting / rider name (up to 17 bytes).
@@ -268,14 +281,26 @@ object JupiterFrameBuilder {
         command: Int = CALIBRATION_CMD_WRITE,
     ): ByteArray {
         require(value >= 0) { "Calibration value must not be negative" }
-        val raw = BigInteger.valueOf(value.toLong()).toByteArray().reversedArray()
-        val len = raw.size.coerceIn(1, 4)
-        val data4 = ByteArray(4)
-        val offset = 4 - len
-        for (i in 0 until len) {
-            data4[offset + i] = raw[i]
+        // Encode unsigned big-endian bytes right-aligned inside b[5..8] (matches followMeHeadlamp0x73 & 0x5A 0x37).
+        val raw = when {
+            value <= 0xFF -> byteArrayOf((value and 0xFF).toByte())
+            value <= 0xFFFF -> byteArrayOf(((value ushr 8) and 0xFF).toByte(), (value and 0xFF).toByte())
+            value <= 0xFFFFFF -> byteArrayOf(
+                ((value ushr 16) and 0xFF).toByte(),
+                ((value ushr 8) and 0xFF).toByte(),
+                (value and 0xFF).toByte(),
+            )
+            else -> byteArrayOf(
+                ((value ushr 24) and 0xFF).toByte(),
+                ((value ushr 16) and 0xFF).toByte(),
+                ((value ushr 8) and 0xFF).toByte(),
+                (value and 0xFF).toByte(),
+            )
         }
-        val sum = command + calibrationId + len + data4.sumOf { it.toInt() }
+        val len = raw.size
+        val data4 = ByteArray(4)
+        raw.copyInto(data4, destinationOffset = 4 - len)
+        val sum = command + calibrationId + len + data4.sumOf { it.toInt() and 0xFF }
         val b = ByteArray(FRAME_SIZE)
         b[0] = OutboundPacketId.START_PHONE.toByte()
         b[1] = OutboundPacketId.CALIBRATION.toByte()

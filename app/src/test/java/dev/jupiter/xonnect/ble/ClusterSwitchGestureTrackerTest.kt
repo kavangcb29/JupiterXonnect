@@ -141,4 +141,16 @@ class ClusterSwitchGestureTrackerTest {
             ClusterSwitchGestureTracker.resolveOutcome(hold!!, ScooterButtonMode.MUSIC_PRIMARY, voiceAssistEnabled = true),
         )
     }
+
+    @Test
+    fun `silent latched switch 4 recovers cleanly when pendingDeadlineMs expires without release frame`() {
+        val tracker = ClusterSwitchGestureTracker()
+        assertNull(tracker.onSwitchSample(4, ScooterButtonMode.MUSIC_PRIMARY, nowMs = 1_000L))
+        // Before deadline while waiting on release/hold confirmation -> still pending
+        assertNull(tracker.pollTimeout(nowMs = 2_000L))
+        // Once holdThresholdMs + multiTapWindowMs elapses with no follow-up BLE frame, poll resolves SINGLE_PRESS
+        val expiredAt = 1_000L + ClusterSwitchGestureTracker.DEFAULT_HOLD_THRESHOLD_MS + ClusterSwitchGestureTracker.DEFAULT_MULTI_TAP_WINDOW_MS
+        assertEquals(SwitchPressGesture.SINGLE_PRESS, tracker.pollTimeout(nowMs = expiredAt))
+        assertFalse(tracker.hasPendingTaps())
+    }
 }

@@ -49,7 +49,8 @@ class CallControlManager(private val context: Context) {
     private val telecom = appContext.getSystemService(TelecomManager::class.java)
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val subscriptionManager = appContext.getSystemService(SubscriptionManager::class.java)
-    private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+    private val callStateLock = Any()
+    private var executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
 
     private var registeredCallback: TelephonyCallback? = null
     @Suppress("DEPRECATION")
@@ -69,7 +70,17 @@ class CallControlManager(private val context: Context) {
     @Volatile private var sawRingingInCurrentSession: Boolean = false
     @Volatile private var callEndAcceptedAtMs: Long = 0L
 
+    private fun ensureExecutor(): ScheduledExecutorService {
+        synchronized(callStateLock) {
+            if (executor.isShutdown || executor.isTerminated) {
+                executor = Executors.newSingleThreadScheduledExecutor()
+            }
+            return executor
+        }
+    }
+
     fun start() {
+        val exec = ensureExecutor()
         registerSmsSentReceiver()
         val tm = telephony ?: return
         if (!granted(Manifest.permission.READ_PHONE_STATE)) return
@@ -88,7 +99,7 @@ class CallControlManager(private val context: Context) {
                         TelephonyManager.EXTRA_STATE_IDLE -> TelephonyManager.CALL_STATE_IDLE
                         else -> return
                     }
-                    executor.execute { handleCallStateChanged(mapped, numberExtra, sourceTag = "Phone State") }
+                    ensureExecutor().execute { handleCallStateChanged(mapped, numberExtra, sourceTag = "Phone State") }
                 }
             }
             runCatching {
@@ -112,7 +123,7 @@ class CallControlManager(private val context: Context) {
                 }
             }
             runCatching {
-                tm.registerTelephonyCallback(executor, cb)
+                tm.registerTelephonyCallback(exec, cb)
                 registeredCallback = cb
             }.onFailure {
                 RideStateStore.log("SYS", "TelephonyCallback init failed: ${it.message}")
@@ -122,7 +133,7 @@ class CallControlManager(private val context: Context) {
             val pl = object : PhoneStateListener() {
                 @Deprecated("Deprecated in Java")
                 override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-                    executor.execute { handleCallStateChanged(state, phoneNumber, sourceTag = "PhoneStateListener") }
+                    ensureExecutor().execute { handleCallStateChanged(state, phoneNumber, sourceTag = "PhoneStateListener") }
                 }
             }
             runCatching {
@@ -143,6 +154,9 @@ class CallControlManager(private val context: Context) {
         phoneStateReceiver = null
         smsSentReceiver?.let { r -> runCatching { appContext.unregisterReceiver(r) } }
         smsSentReceiver = null
+        synchronized(callStateLock) {
+            runCatching { executor.shutdownNow() }
+        }
     }
 
     /**
@@ -150,7 +164,7 @@ class CallControlManager(private val context: Context) {
      * Merges contact name, phone number, profile avatar, and CallStyle actions cleanly.
      */
     fun onCallNotificationPosted(extracted: ExtractedCallNotification) {
-        executor.execute {
+        ensureExecutor().execute {
             val livePhoneState = readLivePhoneState()
             val hasActions = extracted.actions.hasAny()
             if (livePhoneState == TelephonyManager.CALL_STATE_IDLE &&
@@ -236,7 +250,7 @@ class CallControlManager(private val context: Context) {
     }
 
     fun onCallNotificationRemoved() {
-        executor.execute {
+        ensureExecutor().execute {
             val cur = RideStateStore.state.value.incomingCall
             if (cur.phase == CallPhase.IDLE || cur.source == "Simulated Call") return@execute
             val liveState = readLivePhoneState()
@@ -339,17 +353,15 @@ class CallControlManager(private val context: Context) {
                     if (numSnapshot.isNotBlank()) {
                         sendQuickAutoSms(reason = "Missed Call Auto-SMS", overrideRecipient = numSnapshot)
                     } else {
-                        executor.schedule(
-                            {
-                                if (!smsSentThisCall) {
-                                    retryReadCallLogNumber(ringSnapshot - 5_000L)?.let { logged ->
-                                        sendQuickAutoSms(reason = "Missed Call Auto-SMS", overrideRecipient = logged)
-                                    }
-                                }
-                            },
-                            1_000L,
-                            TimeUnit.MILLISECONDS,
-                        )
+                        scheduleCallLogNumberRetry(
+                            minTs = ringSnapshot - 5_000L,
+                            delayMs = 1_000L,
+                            attempt = 0,
+                        ) { logged ->
+                            if (!smsSentThisCall && logged != null) {
+                                sendQuickAutoSms(reason = "Missed Call Auto-SMS", overrideRecipient = logged)
+                            }
+                        }
                     }
                 }
             }
@@ -380,7 +392,7 @@ class CallControlManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun acceptCall(): Boolean {
+    fun acceptCall(): Boolean = synchronized(callStateLock) {
         val cur = RideStateStore.state.value.incomingCall
         if (cur.source == "Simulated Call" && cur.phase == CallPhase.RINGING) {
             callEndAcceptedAtMs = System.currentTimeMillis()
@@ -444,11 +456,11 @@ class CallControlManager(private val context: Context) {
      * Prevents a latched handlebar switch press that just answered a ringing call
      * from accidentally hanging up on the very next telemetry frame.
      */
-    fun isWithinPostAcceptGrace(graceMs: Long = 2_200L): Boolean =
+    fun isWithinPostAcceptGrace(graceMs: Long = 2_600L): Boolean =
         callEndAcceptedAtMs > 0L && (System.currentTimeMillis() - callEndAcceptedAtMs) < graceMs
 
     @SuppressLint("MissingPermission")
-    fun rejectCall(sendAutoSms: Boolean): Boolean {
+    fun rejectCall(sendAutoSms: Boolean): Boolean = synchronized(callStateLock) {
         val cur = RideStateStore.state.value.incomingCall
         if (cur.source == "Simulated Call" && cur.phase != CallPhase.IDLE) {
             val numSnapshot = cur.phoneNumber
@@ -506,8 +518,7 @@ class CallControlManager(private val context: Context) {
                 if (numberSnapshot.length >= 7) {
                     sendQuickAutoSms(reason = "Handlebar Reject+SMS", overrideRecipient = numberSnapshot)
                 } else {
-                    executor.execute {
-                        val logged = retryReadCallLogNumber(since)
+                    scheduleCallLogNumberRetry(minTs = since, delayMs = 300L, attempt = 0) { logged ->
                         if (!logged.isNullOrBlank()) {
                             sendQuickAutoSms(reason = "Handlebar Reject+SMS", overrideRecipient = logged)
                         } else {
@@ -517,10 +528,10 @@ class CallControlManager(private val context: Context) {
                 }
             }
         }
-        return ended
+        return@synchronized ended
     }
 
-    fun triggerSimulatedCall() {
+    fun triggerSimulatedCall() = synchronized(callStateLock) {
         val now = System.currentTimeMillis()
         lastKnownNumber = "+919876543210"
         lastKnownContact = "Rohan Sharma"
@@ -541,7 +552,7 @@ class CallControlManager(private val context: Context) {
         RideStateStore.log("SYS", "Simulated incoming call: Rohan Sharma (0x5B 0x43 active)")
     }
 
-    fun clearCallState() {
+    fun clearCallState() = synchronized(callStateLock) {
         val cur = RideStateStore.state.value.incomingCall
         if (cur.source == "Simulated Call" || cur.phase == CallPhase.IDLE) {
             clearSessionToIdle(cur)
@@ -686,13 +697,27 @@ class CallControlManager(private val context: Context) {
         }.getOrDefault(ContactLookupResult(null, null))
     }
 
-    private fun retryReadCallLogNumber(minTs: Long): String? {
-        for (i in 0 until 4) {
-            val num = readLatestIncomingNumberFromCallLog(minTs)
-            if (!num.isNullOrBlank()) return num
-            runCatching { Thread.sleep(900L) }
+    private fun scheduleCallLogNumberRetry(
+        minTs: Long,
+        delayMs: Long,
+        attempt: Int,
+        onResult: (String?) -> Unit,
+    ) {
+        val exec = runCatching { ensureExecutor() }.getOrNull() ?: return
+        runCatching {
+            exec.schedule(
+                {
+                    val num = readLatestIncomingNumberFromCallLog(minTs)
+                    if (!num.isNullOrBlank() || attempt >= 3) {
+                        onResult(num)
+                    } else {
+                        scheduleCallLogNumberRetry(minTs, delayMs = 900L, attempt = attempt + 1, onResult = onResult)
+                    }
+                },
+                delayMs,
+                TimeUnit.MILLISECONDS,
+            )
         }
-        return null
     }
 
     @SuppressLint("MissingPermission")

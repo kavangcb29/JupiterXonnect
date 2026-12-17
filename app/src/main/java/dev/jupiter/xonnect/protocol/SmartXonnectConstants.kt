@@ -52,6 +52,8 @@ object OutboundPacketId {
     const val MEDIA_ARTIST_ALT: Int = 0x62
     const val TEXT_ROW_2: Int = 0x63
     const val MEDIA_ARTIST_NEW: Int = 0x65
+    const val WEATHER_LOCATION: Int = 0x5C
+    const val WEATHER_TEXT: Int = 0x5D
     const val CALIBRATION: Int = 0x73
     const val VEHICLE_CONTROL_BRIGHTNESS: Int = 0xF1
 }

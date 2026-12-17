@@ -28,6 +28,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
@@ -52,11 +57,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.jupiter.xonnect.backup.GoogleDriveSyncScheduler
 import dev.jupiter.xonnect.ble.ScooterButtonMode
 import dev.jupiter.xonnect.protocol.JupiterFrameBuilder
 import dev.jupiter.xonnect.service.RideForegroundService
@@ -87,6 +96,11 @@ fun SettingsTab(
     onRequestPermissions: () -> Unit,
     onRequestCallPermissions: () -> Unit,
     onRequestSmsPermission: () -> Unit,
+    onRequestLocationPermission: () -> Unit = {},
+    onRequestCompanionAssociate: (String) -> Unit = {},
+    onBackupToDriveNow: () -> Unit = {},
+    onRestoreFromDrive: () -> Unit = {},
+    onToggleDriveAutoBackup: (Boolean) -> Unit = {},
 ) {
     if (showBleLogsSubpage) {
         BleLogsInnerPage(
@@ -110,7 +124,6 @@ fun SettingsTab(
         state.sendSmsPermissionGranted,
         state.batteryUnrestricted,
         state.overlayPermissionGranted,
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) state.fullScreenIntentGranted else true,
     )
     val readyCount = readinessChecks.count { it }
     val totalChecks = readinessChecks.size
@@ -349,7 +362,7 @@ fun SettingsTab(
                     )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                         SettingsPermissionRow(
-                            title = "Full-Screen Alerts (Screen-Off Gemini Wake)",
+                            title = "Full-Screen Alerts (Optional Screen-Off Wake)",
                             granted = state.fullScreenIntentGranted,
                             actionLabel = "Allow",
                             onAction = {
@@ -358,6 +371,29 @@ fun SettingsTab(
                                 }
                                 runCatching { context.startActivity(i) }
                             },
+                        )
+                    }
+                    if (state.companionSupported) {
+                        SettingsPermissionRow(
+                            title = "Zero-Drain Companion Wake (Optional • Auto-pairs on ride)",
+                            granted = state.companionAssociated,
+                            actionLabel = if (state.settings.savedAddress.isNotBlank()) "Pair" else "Scan",
+                            onAction = {
+                                val addr = state.settings.savedAddress
+                                if (addr.isNotBlank()) {
+                                    onRequestCompanionAssociate(addr)
+                                } else {
+                                    RideForegroundService.sendAction(context, RideForegroundService.ACTION_SCAN)
+                                }
+                            },
+                        )
+                    }
+                    if (state.settings.mirrorWeatherAndCityToCluster) {
+                        SettingsPermissionRow(
+                            title = "Coarse Location (Opt-In Cluster Weather)",
+                            granted = state.coarseLocationGranted,
+                            actionLabel = "Allow",
+                            onAction = onRequestLocationPermission,
                         )
                     }
                 }
@@ -384,42 +420,99 @@ fun SettingsTab(
                 SettingsToggleRow("Send Track mm:ss in 0x60 (Exp. U577 Time)", state.settings.sendTrackTimeIn0x60) { v ->
                     RideStateStore.updateSettings(context) { it.copy(sendTrackTimeIn0x60 = v) }
                 }
+                SettingsToggleRow("Mirror Location & Weather (0x5C/0x5D)", state.settings.mirrorWeatherAndCityToCluster) { v ->
+                    RideStateStore.updateSettings(context) { it.copy(mirrorWeatherAndCityToCluster = v) }
+                    if (v) {
+                        if (!state.coarseLocationGranted) {
+                            onRequestLocationPermission()
+                        } else {
+                            RideForegroundService.sendAction(context, RideForegroundService.ACTION_REFRESH_WEATHER)
+                        }
+                    }
+                }
+                if (state.settings.mirrorWeatherAndCityToCluster) {
+                    val weatherSummary = when {
+                        !state.coarseLocationGranted -> "Coarse Location needed for local city & weather"
+                        state.weatherTempC != null -> buildString {
+                            if (state.weatherCity.isNotBlank()) append(state.weatherCity).append(" • ")
+                            append("${state.weatherTempC}°C")
+                            if (state.weatherLabel.isNotBlank()) append(" (${state.weatherLabel})")
+                        }
+                        else -> "Waiting for weather fix (cached every 30 min)"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = weatherSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.coarseLocationGranted) CockpitPalette.TextMuted else CockpitPalette.Amber,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                if (!state.coarseLocationGranted) {
+                                    onRequestLocationPermission()
+                                } else {
+                                    RideForegroundService.sendAction(context, RideForegroundService.ACTION_REFRESH_WEATHER)
+                                }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(if (state.coarseLocationGranted) "Refresh" else "Grant", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
                 SettingsToggleRow("Find My Scooter (Buzzer / Flash on 0x4A)", state.settings.findMyScooter) { v ->
                     RideStateStore.updateSettings(context) { it.copy(findMyScooter = v) }
                 }
 
                 HorizontalDivider(color = CockpitPalette.BorderSubtle)
+                var brightnessDraft by remember(state.settings.brightnessLevel) {
+                    mutableStateOf(state.settings.brightnessLevel)
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Cluster Brightness", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        text = "${state.settings.brightnessLevel} / 5",
+                        text = "$brightnessDraft / 5",
                         style = tabularMonoStyle(MaterialTheme.typography.labelLarge, CockpitPalette.CyanPrimary),
                     )
                 }
                 Slider(
-                    value = state.settings.brightnessLevel.toFloat(),
+                    value = brightnessDraft.toFloat(),
                     onValueChange = { raw ->
-                        RideStateStore.updateSettings(context) { it.copy(brightnessLevel = raw.roundToInt().coerceIn(1, 5)) }
+                        brightnessDraft = raw.roundToInt().coerceIn(1, 5)
                     },
                     onValueChangeFinished = {
+                        val committed = brightnessDraft.coerceIn(1, 5)
+                        RideStateStore.updateSettings(context) { it.copy(brightnessLevel = committed) }
                         RideForegroundService.sendAction(context, RideForegroundService.ACTION_APPLY_BRIGHTNESS)
                     },
                     valueRange = 1f..5f,
                     steps = 3,
                 )
 
+                var overspeedDraft by remember(state.settings.overspeedLimitKph) {
+                    mutableStateOf(state.settings.overspeedLimitKph)
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Overspeed Alert (0x4A[3])", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        text = if (state.settings.overspeedLimitKph >= 120) "120 km/h (Off)" else "${state.settings.overspeedLimitKph} km/h",
+                        text = if (overspeedDraft >= 120) "120 km/h (Off)" else "$overspeedDraft km/h",
                         style = tabularMonoStyle(MaterialTheme.typography.labelLarge, CockpitPalette.CyanPrimary),
                     )
                 }
                 Slider(
-                    value = state.settings.overspeedLimitKph.toFloat(),
+                    value = overspeedDraft.toFloat(),
                     onValueChange = { raw ->
-                        val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(40, 120)
-                        RideStateStore.updateSettings(context) { it.copy(overspeedLimitKph = snapped) }
+                        overspeedDraft = ((raw / 5f).roundToInt() * 5).coerceIn(40, 120)
+                    },
+                    onValueChangeFinished = {
+                        val committed = overspeedDraft
+                        RideStateStore.updateSettings(context) { it.copy(overspeedLimitKph = committed) }
                     },
                     valueRange = 40f..120f,
                     steps = 15,
@@ -587,7 +680,19 @@ fun SettingsTab(
             }
         }
 
-        // 5. Inner Page Entry for Live BLE Frame Logs
+        // 5. Cloud Backup (Google Drive)
+        item {
+            CockpitCard {
+                GoogleDriveBackupSection(
+                    state = state,
+                    onBackupToDriveNow = onBackupToDriveNow,
+                    onRestoreFromDrive = onRestoreFromDrive,
+                    onToggleDriveAutoBackup = onToggleDriveAutoBackup,
+                )
+            }
+        }
+
+        // 6. Inner Page Entry for Live BLE Frame Logs
         item {
             CockpitCard(
                 modifier = Modifier.clickable { onShowBleLogsSubpage(true) },
@@ -921,5 +1026,169 @@ private fun SettingsToggleRow(title: String, checked: Boolean, onCheckedChange: 
     ) {
         Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(end = 8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+internal fun GoogleDriveBackupSection(
+    state: AppUiState,
+    onBackupToDriveNow: () -> Unit,
+    onRestoreFromDrive: () -> Unit,
+    onToggleDriveAutoBackup: (Boolean) -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    var showSetupHint by remember { mutableStateOf(false) }
+    var copiedSha1 by remember { mutableStateOf(false) }
+    val statusLine = state.driveBackupNote.ifBlank {
+        state.settings.lastDriveBackupSummary.ifBlank {
+            "Saves full-to-full logs, ECU CSVs, photos & settings to Drive/JupiterXonnect Backups"
+        }
+    }
+    val hasOAuthError = statusLine.contains("OAuth", ignoreCase = true) ||
+        statusLine.contains("code 10", ignoreCase = true) ||
+        statusLine.contains("code 12500", ignoreCase = true)
+    val isWarning = hasOAuthError || statusLine.contains("failed", ignoreCase = true) ||
+        statusLine.contains("expired", ignoreCase = true) ||
+        statusLine.contains("canceled", ignoreCase = true)
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = if (state.settings.driveAutoBackupEnabled) Icons.Default.CloudDone else Icons.Default.CloudSync,
+                    contentDescription = null,
+                    tint = if (state.settings.driveAutoBackupEnabled) CockpitPalette.Emerald else CockpitPalette.CyanPrimary,
+                )
+                Column {
+                    Text(
+                        "Google Drive Auto-Backup",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "Uploads after every ride + 24h sync",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CockpitPalette.TextMuted,
+                    )
+                }
+            }
+            Switch(
+                checked = state.settings.driveAutoBackupEnabled,
+                onCheckedChange = onToggleDriveAutoBackup,
+            )
+        }
+
+        Text(
+            text = statusLine,
+            style = MaterialTheme.typography.bodySmall,
+            color = when {
+                isWarning -> CockpitPalette.Amber
+                state.driveBackupInProgress -> CockpitPalette.CyanPrimary
+                state.settings.lastDriveBackupAtMs > 0L -> CockpitPalette.Emerald
+                else -> CockpitPalette.TextMuted
+            },
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = onBackupToDriveNow,
+                enabled = !state.driveBackupInProgress,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (state.driveBackupInProgress) "Working..." else "Back Up Now",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            OutlinedButton(
+                onClick = onRestoreFromDrive,
+                enabled = !state.driveBackupInProgress,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "Restore Drive",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showSetupHint = !showSetupHint },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "OAuth setup details (Package & SHA-1)",
+                style = MaterialTheme.typography.labelSmall,
+                color = CockpitPalette.CyanPrimary,
+            )
+            Icon(
+                imageVector = if (showSetupHint || hasOAuthError) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = CockpitPalette.TextMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+
+        if (showSetupHint || hasOAuthError) {
+            Surface(
+                color = CockpitPalette.TileSurface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, CockpitPalette.BorderSubtle),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "1-time Google Cloud Console Android OAuth Client:",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "Package: dev.jupiter.xonnect\nSHA-1: ${GoogleDriveSyncScheduler.DEBUG_SHA1}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = CockpitPalette.TextMuted,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(GoogleDriveSyncScheduler.DEBUG_SHA1))
+                            copiedSha1 = true
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (copiedSha1) "Copied SHA-1" else "Copy SHA-1",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

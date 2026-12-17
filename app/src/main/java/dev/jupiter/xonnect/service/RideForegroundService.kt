@@ -1,6 +1,7 @@
 package dev.jupiter.xonnect.service
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,15 +12,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.jupiter.xonnect.R
+import dev.jupiter.xonnect.backup.GoogleDriveSyncScheduler
 import dev.jupiter.xonnect.ble.ScooterBleTransport
+import dev.jupiter.xonnect.ble.ScooterCompanionSupport
 import dev.jupiter.xonnect.bridges.RideNotificationListener
 import dev.jupiter.xonnect.bridges.RideSnapshotExporter
 import dev.jupiter.xonnect.calls.CallClusterSender
@@ -27,6 +28,7 @@ import dev.jupiter.xonnect.calls.CallControlManager
 import dev.jupiter.xonnect.calls.CallPhase
 import dev.jupiter.xonnect.calls.ExtractedCallNotification
 import dev.jupiter.xonnect.data.ActiveRideAccumulator
+import dev.jupiter.xonnect.data.MaintenanceReminderScheduler
 import dev.jupiter.xonnect.data.RefuelJumpDetector
 import dev.jupiter.xonnect.nav.NavClusterSender
 import dev.jupiter.xonnect.protocol.ClusterMediaCommand
@@ -76,6 +78,7 @@ class RideForegroundService : Service() {
     private lateinit var callSender: CallClusterSender
     private lateinit var voiceLauncher: VoiceAssistantLauncher
     private lateinit var switchRouter: HandlebarSwitchRouter
+    private lateinit var phoneStatusProvider: PhoneStatusTelemetryProvider
     private val refuelDetector = RefuelJumpDetector()
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -83,6 +86,7 @@ class RideForegroundService : Service() {
     private var keepaliveJob: Job? = null
     private var hudJob: Job? = null
     private var reconnectJob: Job? = null
+    private var fastHandshakeJob: Job? = null
 
     @Volatile
     private var reconnectAttempt: Int = 0
@@ -90,11 +94,16 @@ class RideForegroundService : Service() {
     private var manualDisconnect: Boolean = false
     @Volatile
     private var initialGreetSent: Boolean = false
+    @Volatile
+    private var lastWeatherSentAtMs: Long = 0L
+    @Volatile
+    private var findMeTicksRemaining: Int = 0
     private var musicTickIndex: Int = 0
     private var lastTrackKey: String = ""
     private val csvLock = Any()
     private var csvWriter: FileWriter? = null
     private var currentCsvPath: String = ""
+    private var lastRoutineCsvWriteAtMs: Long = 0L
     @Volatile
     private var lastInboundFrameElapsedMs: Long = 0L
     @Volatile
@@ -107,6 +116,8 @@ class RideForegroundService : Service() {
         super.onCreate()
         RideStateStore.loadPrefs(this)
         RideStateStore.refreshSystemReadiness(this, RideNotificationListener.isAccessEnabled(this))
+        RideNotificationListener.requestRebind(applicationContext)
+        MaintenanceReminderScheduler.evaluateAndSchedule(applicationContext)
         createNotificationChannel()
         scope.launch {
             val imported = dev.jupiter.xonnect.data.FuelioSyncManager.importLegacyRideCsvLogs(applicationContext)
@@ -115,6 +126,7 @@ class RideForegroundService : Service() {
             }
         }
 
+        phoneStatusProvider = PhoneStatusTelemetryProvider(applicationContext)
         callControlManager = CallControlManager(applicationContext)
         callControlManager.start()
         RideStateStore.setDialerObserver(object : DialerNotificationObserver {
@@ -131,6 +143,10 @@ class RideForegroundService : Service() {
         switchRouter = HandlebarSwitchRouter(scope, callControlManager, voiceLauncher)
         transport = ScooterBleTransport(applicationContext) { status ->
             onUnexpectedDisconnect(status)
+        }.also { ble ->
+            ble.onGattReady = {
+                triggerFastConnectHandshake()
+            }
         }
         navSender = NavClusterSender(transport, clusterFrameLock)
         callSender = CallClusterSender(transport, clusterFrameLock)
@@ -163,8 +179,6 @@ class RideForegroundService : Service() {
         }
         callControlManager.start()
         when (intent?.action) {
-            ACTION_SCAN -> transport.startScan()
-            ACTION_STOP_SCAN -> transport.stopScan()
             ACTION_CONNECT -> {
                 val address = intent.getStringExtra(EXTRA_ADDRESS)
                 val name = intent.getStringExtra(EXTRA_NAME)
@@ -182,9 +196,15 @@ class RideForegroundService : Service() {
                     RideStateStore.log("SYS", "Manual Connect Now requested (cancelling reconnect backoff)")
                     connectToScooter(targetAddr, targetName)
                 } else {
+                    RideStateStore.setManualDisconnectSuppress(false)
                     transport.startScan()
                 }
             }
+            ACTION_SCAN -> {
+                RideStateStore.setManualDisconnectSuppress(false)
+                transport.startScan()
+            }
+            ACTION_STOP_SCAN -> transport.stopScan()
             ACTION_DISCONNECT -> {
                 manualDisconnect = true
                 RideStateStore.setManualDisconnectSuppress(true)
@@ -204,7 +224,9 @@ class RideForegroundService : Service() {
                 val name = RideStateStore.state.value.settings.riderName
                 if (name.isNotBlank() && transport.isReadyToWrite()) {
                     scope.launch {
-                        transport.write(JupiterFrameBuilder.riderName0x52(name), "Rider Name ($name)")
+                        clusterFrameLock.withLock {
+                            transport.write(JupiterFrameBuilder.riderName0x52(name), "Rider Name ($name)")
+                        }
                     }
                 }
             }
@@ -212,7 +234,9 @@ class RideForegroundService : Service() {
                 val lvl = RideStateStore.state.value.settings.brightnessLevel
                 if (transport.isReadyToWrite()) {
                     scope.launch {
-                        transport.write(JupiterFrameBuilder.brightness0x5AF1(lvl), "Brightness ($lvl)")
+                        clusterFrameLock.withLock {
+                            transport.write(JupiterFrameBuilder.brightness0x5AF1(lvl), "Brightness ($lvl)")
+                        }
                     }
                 }
             }
@@ -221,7 +245,9 @@ class RideForegroundService : Service() {
                 if (transport.isReadyToWrite()) {
                     scope.launch {
                         val frame = JupiterFrameBuilder.calibrationRead0x73(id)
-                        transport.write(frame, "Calibration Read id=$id")
+                        clusterFrameLock.withLock {
+                            transport.write(frame, "Calibration Read id=$id")
+                        }
                     }
                 } else {
                     RideStateStore.setCalibrationReply("Not connected — connect to scooter to read id=$id")
@@ -238,11 +264,22 @@ class RideForegroundService : Service() {
                         } else {
                             JupiterFrameBuilder.calibrationUpdate0x73(id, value)
                         }
-                        transport.write(frame, "Calibration Write id=$id val=$value")
+                        clusterFrameLock.withLock {
+                            transport.write(frame, "Calibration Write id=$id val=$value")
+                        }
                     }
                 } else {
                     RideStateStore.setCalibrationReply("Not connected — connect to scooter to write id=$id")
                     RideStateStore.log("SYS", "Calibration Write skipped (offline, id=$id val=$value)")
+                }
+            }
+            ACTION_REFRESH_WEATHER -> {
+                scope.launch {
+                    val optIn = RideStateStore.state.value.settings.mirrorWeatherAndCityToCluster
+                    val w = phoneStatusProvider.refreshWeatherIfNeeded(optIn, force = true)
+                    if (w != null && transport.isReadyToWrite()) {
+                        sendWeatherFramesToCluster(w)
+                    }
                 }
             }
             ACTION_TRIGGER_ASSISTANT -> voiceLauncher.launchAssistant(
@@ -394,12 +431,15 @@ class RideForegroundService : Service() {
         if (staleRide) {
             finalizeAndPersistActiveRideSync()
         }
+        // Release any stale wake-lock before starting connect; wake-lock is held ONLY while GATT link is live.
+        releaseWakeLock()
         transport.stopScan()
-        acquireWakeLock()
+        transport.stopPassiveWakeScan()
 
         RideStateStore.updateSettings(this) {
             it.copy(savedAddress = address, savedName = name ?: it.savedName)
         }
+        ScooterCompanionSupport.startObserving(applicationContext, address)
 
         if (!transport.connect(address, name)) {
             releaseWakeLock()
@@ -408,6 +448,68 @@ class RideForegroundService : Service() {
         }
         updateNotification("Connecting to ${name ?: address}...")
         startLoops()
+    }
+
+    /**
+     * Immediate post-CCCD handshake (`jupiter-iq` 10.9s silent-drop guard): sends `0x5B 0x4A` + `0x5B 0x52`
+     * + optional opt-in weather (`0x5C`/`0x5D`) within ~30ms of CCCD readiness and replays active Maps/Call/Media.
+     */
+    private fun triggerFastConnectHandshake() {
+        fastHandshakeJob?.cancel()
+        fastHandshakeJob = scope.launch {
+            acquireWakeLock()
+            reconnectAttempt = 0
+            lastInboundFrameElapsedMs = android.os.SystemClock.elapsedRealtime()
+            rxWatchdogNudged = false
+            openRideCsv()
+            updateNotification("Connected to ${RideStateStore.state.value.connectedName ?: "Jupiter 125"}")
+
+            val settings = RideStateStore.state.value.settings
+            if (settings.mirrorWeatherAndCityToCluster) {
+                phoneStatusProvider.refreshWeatherIfNeeded(optInEnabled = true, force = false)
+            }
+
+            if (!initialGreetSent && transport.isReadyToWrite()) {
+                val ping = buildKeepaliveFrame(settings)
+                val ok = clusterFrameLock.withLock {
+                    if (!transport.isReadyToWrite()) return@withLock false
+                    transport.write(ping, "Keepalive 0x4A (Fast Handshake)")
+                }
+                if (ok) {
+                    initialGreetSent = true
+                    if (settings.riderName.isNotBlank()) {
+                        delay(150)
+                        clusterFrameLock.withLock {
+                            if (transport.isReadyToWrite()) {
+                                transport.write(JupiterFrameBuilder.riderName0x52(settings.riderName), "Greeting")
+                            }
+                        }
+                    }
+                    phoneStatusProvider.cachedWeather
+                        ?.takeIf { settings.mirrorWeatherAndCityToCluster }
+                        ?.let { sendWeatherFramesToCluster(it) }
+                }
+            }
+
+            RideNotificationListener.replayActiveOnConnect(applicationContext) {
+                !manualDisconnect && transport.isReadyToWrite()
+            }
+        }
+    }
+
+    private suspend fun sendWeatherFramesToCluster(w: WeatherLocationSnapshot) {
+        clusterFrameLock.withLock {
+            if (!transport.isReadyToWrite()) return@withLock
+            transport.write(JupiterFrameBuilder.clusterLocation0x5C(w.city), "City 0x5C (${w.city})")
+            delay(100)
+            if (transport.isReadyToWrite()) {
+                transport.write(
+                    JupiterFrameBuilder.clusterWeather0x5D(w.tempC, w.conditionLabel),
+                    "Weather 0x5D (${w.tempC}C ${w.conditionLabel})",
+                )
+            }
+        }
+        lastWeatherSentAtMs = System.currentTimeMillis()
     }
 
     private fun startInboundCollector() {
@@ -422,7 +524,7 @@ class RideForegroundService : Service() {
                             rxWatchdogNudged = false
                             reconnectAttempt = 0
                             RideStateStore.updateTelemetry(event.state, applicationContext)
-                            appendRideCsv(event.state)
+                            appendRideCsv(event.state, event.dataId, discreteEvent = event.screenshotRequested)
                             recordTelemetryIntoActiveRide(event.state, event.dataId)
 
                             if (event.screenshotRequested) {
@@ -477,20 +579,36 @@ class RideForegroundService : Service() {
         keepaliveJob?.cancel()
         hudJob?.cancel()
 
-        // 2.0s keepalive ping loop + RSSI & single-tap gesture checks
+        // 2.0s keepalive ping loop + RSSI, Find-Me timer & weather refresh
         keepaliveJob = scope.launch {
             var ticks = 0
+            var consecutivePingFailures = 0
             while (isActive) {
                 if (transport.isReadyToWrite()) {
-                    if (!initialGreetSent) {
-                        reconnectAttempt = 0
-                        lastInboundFrameElapsedMs = android.os.SystemClock.elapsedRealtime()
-                        rxWatchdogNudged = false
-                        openRideCsv()
-                        updateNotification("Connected to ${RideStateStore.state.value.connectedName ?: "Jupiter 125"}")
+                    val settingsSnapshot = RideStateStore.state.value.settings
+                    // Auto-clear Find My Scooter flag after ~20s (10 ticks) so buzzer/flash never loops indefinitely.
+                    if (settingsSnapshot.findMyScooter) {
+                        if (findMeTicksRemaining <= 0) {
+                            findMeTicksRemaining = 10
+                        } else {
+                            findMeTicksRemaining--
+                            if (findMeTicksRemaining == 0) {
+                                RideStateStore.updateSettings(applicationContext) { it.copy(findMyScooter = false) }
+                                RideStateStore.log("SYS", "Find My Scooter pulse ended (20s timeout)")
+                            }
+                        }
+                    } else {
+                        findMeTicksRemaining = 0
                     }
 
-                    val settingsSnapshot = RideStateStore.state.value.settings
+                    if (settingsSnapshot.mirrorWeatherAndCityToCluster &&
+                        (System.currentTimeMillis() - lastWeatherSentAtMs) >= 15 * 60_000L
+                    ) {
+                        phoneStatusProvider.refreshWeatherIfNeeded(optInEnabled = true, force = false)?.let { w ->
+                            sendWeatherFramesToCluster(w)
+                        }
+                    }
+
                     val ping = buildKeepaliveFrame(settingsSnapshot)
                     val pingOk = clusterFrameLock.withLock {
                         transport.write(ping, "Keepalive 0x4A").also { ok ->
@@ -505,31 +623,38 @@ class RideForegroundService : Service() {
                         }
                     }
                     if (!pingOk) {
-                        RideStateStore.log("SYS", "Keepalive 0x4A write rejected by GATT")
+                        consecutivePingFailures++
+                        RideStateStore.log("SYS", "Keepalive 0x4A write rejected ($consecutivePingFailures/3)")
                     } else {
-                        val silenceMs = android.os.SystemClock.elapsedRealtime() - lastInboundFrameElapsedMs
-                        if (lastInboundFrameElapsedMs > 0L && silenceMs >= 16_000L) {
-                            RideStateStore.log("SYS", "Telemetry RX silent for ${silenceMs / 1000}s -> forcing BLE reconnect")
-                            transport.forceReconnectDrop("rx-silence-${silenceMs}ms")
-                        } else if (lastInboundFrameElapsedMs > 0L && silenceMs >= 10_000L && !rxWatchdogNudged) {
-                            rxWatchdogNudged = true
-                            val ok = transport.reEnableNotifications()
-                            RideStateStore.log("SYS", "Telemetry RX silent for ${silenceMs / 1000}s -> re-enabled CCCD=$ok")
-                        }
+                        consecutivePingFailures = 0
+                    }
+
+                    val silenceMs = android.os.SystemClock.elapsedRealtime() - lastInboundFrameElapsedMs
+                    if (consecutivePingFailures >= 3) {
+                        RideStateStore.log("SYS", "3 consecutive keepalive write failures -> forcing BLE reconnect")
+                        transport.forceReconnectDrop("keepalive-write-fail")
+                    } else if (lastInboundFrameElapsedMs > 0L && silenceMs >= 16_000L) {
+                        RideStateStore.log("SYS", "Telemetry RX silent for ${silenceMs / 1000}s -> forcing BLE reconnect")
+                        transport.forceReconnectDrop("rx-silence-${silenceMs}ms")
+                    } else if (lastInboundFrameElapsedMs > 0L && silenceMs >= 10_000L && !rxWatchdogNudged) {
+                        rxWatchdogNudged = true
+                        val ok = transport.reEnableNotifications()
+                        RideStateStore.log("SYS", "Telemetry RX silent for ${silenceMs / 1000}s -> re-enabled CCCD=$ok")
                     }
 
                     if (ticks % 7 == 0) transport.readRssi()
                     ticks++
                 }
 
-                delay(if (transport.isReadyToWrite()) 2_000L else 120L)
+                delay(if (transport.isReadyToWrite()) 2_000L else 250L)
             }
         }
 
         // Clean 3-priority HUD loop: Calling (`0x5B 0x43`) > Navigation (`0x5B 0x4F` + `0x5A 0x4E` <= 1.5s) > Music (`0x62/0x63/0x60`)
         hudJob = scope.launch {
-            var lastMusicSentSignature = ""
-            var lastMusicEventKey = ""
+            var lastMusicTextSignature = ""
+            var lastMusicTimeTickMs = 0L
+            var lastScrollAdvanceMs = 0L
             var musicBannerShownOnCluster = false
             while (isActive) {
                 if (transport.isReadyToWrite() && initialGreetSent) {
@@ -548,8 +673,8 @@ class RideForegroundService : Service() {
                         if (wasShowingCaller) navSender.markInvalidate()
                         if (musicBannerShownOnCluster) {
                             musicBannerShownOnCluster = false
-                            lastMusicSentSignature = ""
-                            lastMusicEventKey = ""
+                            lastMusicTextSignature = ""
+                            lastMusicTimeTickMs = 0L
                             musicTickIndex = 0
                             lastTrackKey = ""
                         }
@@ -572,8 +697,8 @@ class RideForegroundService : Service() {
                             // never contend with the cluster's ~3.5-4s navigation watchdog.
                             if (musicBannerShownOnCluster) {
                                 musicBannerShownOnCluster = false
-                                lastMusicSentSignature = ""
-                                lastMusicEventKey = ""
+                                lastMusicTextSignature = ""
+                                lastMusicTimeTickMs = 0L
                                 musicTickIndex = 0
                                 lastTrackKey = ""
                             }
@@ -587,11 +712,20 @@ class RideForegroundService : Service() {
                         } else {
                             navSender.clearIfNeeded()
                             if (state.settings.mirrorMusicTextRows && music != null) {
+                                val nowMs = System.currentTimeMillis()
                                 val vol = readMediaVolumePercent()
                                 val key = "${music.title}|${music.artist}|${music.isPlaying}|${state.settings.appendAppSourceToClusterMusic}"
                                 if (key != lastTrackKey) {
                                     musicTickIndex = 0
                                     lastTrackKey = key
+                                    lastScrollAdvanceMs = nowMs
+                                } else if (music.isPlaying && (nowMs - lastScrollAdvanceMs) >= 2_200L) {
+                                    val rawCleanT = JupiterTextSanitizer.sanitize(music.title, maxBytes = 64)
+                                    val rawCleanA = JupiterTextSanitizer.sanitize(music.artist, maxBytes = 64)
+                                    if (rawCleanT.length > 16 || rawCleanA.length > 16) {
+                                        musicTickIndex++
+                                        lastScrollAdvanceMs = nowMs
+                                    }
                                 }
                                 val cleanTitle = JupiterTextSanitizer.sanitize(music.title, maxBytes = 64)
                                 val row1 = JupiterTextSanitizer.rollingWindow(cleanTitle, 16, musicTickIndex)
@@ -604,15 +738,14 @@ class RideForegroundService : Service() {
                                 val cleanArtist = JupiterTextSanitizer.sanitize(artistPlusSource, maxBytes = 64)
                                 val row2 = JupiterTextSanitizer.rollingWindow(cleanArtist, 16, musicTickIndex)
                                 val livePosMs = if (music.isPlaying && music.durationMs > 0L) {
-                                    val extra = ((System.currentTimeMillis() - music.positionUpdatedAtMs).coerceAtLeast(0L) * music.playbackSpeed).toLong()
+                                    val extra = ((nowMs - music.positionUpdatedAtMs).coerceAtLeast(0L) * music.playbackSpeed).toLong()
                                     (music.positionMs + extra).coerceIn(0L, music.durationMs)
                                 } else {
                                     music.positionMs
                                 }
                                 val useTime0x60 = state.settings.sendTrackTimeIn0x60
-                                val signature = "$row1|$row2|${music.isPlaying}|$vol|${music.album}|$useTime0x60"
-                                val eventKey = "$cleanTitle|$cleanArtist|${music.isPlaying}|$vol|${music.album}|$useTime0x60"
-                                if (signature != lastMusicSentSignature) {
+                                val textSignature = "$row1|$row2|${music.isPlaying}|$vol|${music.album}|${state.settings.sendExperimentalNativeMedia}|$useTime0x60"
+                                if (textSignature != lastMusicTextSignature) {
                                     writeClusterMusicFrames(
                                         title = row1,
                                         artist = row2,
@@ -624,10 +757,11 @@ class RideForegroundService : Service() {
                                         durationMs = music.durationMs,
                                         includeTrackProgress = useTime0x60,
                                     )
-                                    lastMusicSentSignature = signature
-                                    lastMusicEventKey = eventKey
+                                    lastMusicTextSignature = textSignature
+                                    lastMusicTimeTickMs = nowMs
                                     musicBannerShownOnCluster = true
-                                } else if (useTime0x60 && music.isPlaying && music.durationMs > 0L) {
+                                } else if (useTime0x60 && music.isPlaying && music.durationMs > 0L && (nowMs - lastMusicTimeTickMs) >= 1_000L) {
+                                    // Send standalone 0x60 time packet cleanly instead of re-sending 0x62/0x63 every 1s.
                                     clusterFrameLock.withLock {
                                         if (transport.isReadyToWrite()) {
                                             transport.write(
@@ -642,9 +776,7 @@ class RideForegroundService : Service() {
                                             )
                                         }
                                     }
-                                }
-                                if (music.isPlaying && (cleanTitle.length > 16 || cleanArtist.length > 16)) {
-                                    musicTickIndex++
+                                    lastMusicTimeTickMs = nowMs
                                 }
                                 val ticksCount = if (useTime0x60 && music.isPlaying && music.durationMs > 0L) 10 else 22
                                 repeat(ticksCount) {
@@ -672,8 +804,8 @@ class RideForegroundService : Service() {
                                         )
                                     }
                                     musicBannerShownOnCluster = false
-                                    lastMusicSentSignature = ""
-                                    lastMusicEventKey = ""
+                                    lastMusicTextSignature = ""
+                                    lastMusicTimeTickMs = 0L
                                     musicTickIndex = 0
                                     lastTrackKey = ""
                                 }
@@ -693,21 +825,26 @@ class RideForegroundService : Service() {
                 } else {
                     navSender.resetOnDisconnect()
                     callSender.resetOnDisconnect()
-                    lastMusicSentSignature = ""
-                    lastMusicEventKey = ""
+                    lastMusicTextSignature = ""
+                    lastMusicTimeTickMs = 0L
                     delay(800L)
                 }
             }
         }
     }
 
-    private fun buildKeepaliveFrame(s: dev.jupiter.xonnect.state.BridgeSettings): ByteArray =
-        JupiterFrameBuilder.keepalive0x4A(
-            signalLevel = readSignalBucket(),
+    private fun buildKeepaliveFrame(s: dev.jupiter.xonnect.state.BridgeSettings): ByteArray {
+        val status = phoneStatusProvider.readPhoneStatus(allowAmbientTemp = s.mirrorWeatherAndCityToCluster)
+        return JupiterFrameBuilder.keepalive0x4A(
+            signalLevel = status.signalLevel,
             batteryPercent = readBatteryPercent(),
+            ambientTempC = status.ambientTempC,
+            missedCalls = 0, // Kept at 0 per user preference
+            networkType = status.networkTypeCode,
             findMe = s.findMyScooter,
             overspeedLimitKph = s.overspeedLimitKph,
         )
+    }
 
     private suspend fun writeClusterMusicFrames(
         title: String,
@@ -754,13 +891,15 @@ class RideForegroundService : Service() {
     }
 
     private fun onUnexpectedDisconnect(status: Int) {
+        // Never keep PARTIAL_WAKE_LOCK held while disconnected / parked overnight.
+        releaseWakeLock()
+        fastHandshakeJob?.cancel()
         stopLoops()
         closeRideCsv(clearPath = false)
         RideStateStore.flushTelemetrySnapshot(applicationContext)
         val settings = RideStateStore.state.value.settings
         if (manualDisconnect) {
             finalizeAndPersistActiveRideSync()
-            releaseWakeLock()
             RideStateStore.setConnection(ConnectionState.DISCONNECTED, note = "Disconnected")
             updateNotification("Disconnected")
             return
@@ -770,7 +909,6 @@ class RideForegroundService : Service() {
         checkpointActiveRide(force = true)
 
         if (!settings.autoReconnect || settings.savedAddress.isBlank()) {
-            releaseWakeLock()
             RideStateStore.setConnection(
                 ConnectionState.DISCONNECTED,
                 note = "Key off / paused (tap Reconnect to continue trip, Disconnect to finish)",
@@ -779,8 +917,31 @@ class RideForegroundService : Service() {
             return
         }
 
-        val backoffSec = listOf(2, 4, 8, 15, 20, 30)[reconnectAttempt.coerceAtMost(5)]
-        reconnectAttempt++
+        val backoffTable = listOf(2, 4, 8, 15, 20, 30)
+        val routeOrCallLive = RideStateStore.state.value.let { it.activeNav != null || it.incomingCall.phase != CallPhase.IDLE }
+
+        // After 6 rapid retries (~79s), drop into zero-wakelock parked standby unless a nav route / call is live.
+        if (reconnectAttempt >= backoffTable.size && !routeOrCallLive) {
+            val cdmActive = ScooterCompanionSupport.startObserving(applicationContext, settings.savedAddress)
+            val passiveStarted = transport.startPassiveWakeScan(settings.savedAddress) {
+                if (!manualDisconnect) {
+                    connectToScooter(settings.savedAddress, settings.savedName)
+                }
+            }
+            val standbyDetail = when {
+                cdmActive -> "Parked standby • hardware Companion wake active"
+                passiveStarted -> "Parked standby • low-power BLE wake active"
+                else -> "Scooter off • tap Connect Now to resume"
+            }
+            RideStateStore.setConnection(ConnectionState.DISCONNECTED, note = standbyDetail)
+            updateNotification("Standby • Waiting for ignition")
+            return
+        }
+
+        val backoffSec = backoffTable[reconnectAttempt.coerceAtMost(backoffTable.lastIndex)]
+        if (reconnectAttempt < backoffTable.size) {
+            reconnectAttempt++
+        }
         RideStateStore.setConnection(
             ConnectionState.RECONNECTING,
             note = "Dropped (status=$status). Reconnecting in ${backoffSec}s...",
@@ -806,7 +967,8 @@ class RideForegroundService : Service() {
         val pm = getSystemService(PowerManager::class.java) ?: return
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JupiterXonnect:BleLink").apply {
             setReferenceCounted(false)
-            acquire()
+            // Safety ceiling (2h) — released immediately in onUnexpectedDisconnect / onDestroy.
+            acquire(2 * 60 * 60_000L)
         }
     }
 
@@ -820,12 +982,6 @@ class RideForegroundService : Service() {
         val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         return if (pct in 1..100) pct else 80
     }
-
-    private fun readSignalBucket(): Int = runCatching {
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return@runCatching 3
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching 0
-        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) 4 else 2
-    }.getOrDefault(3)
 
     private fun readMediaVolumePercent(): Int = runCatching {
         val am = getSystemService(AudioManager::class.java) ?: return@runCatching 80
@@ -848,11 +1004,13 @@ class RideForegroundService : Service() {
                 val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 val file = File(dir, "ride_$stamp.csv")
                 currentCsvPath = file.absolutePath
+                lastRoutineCsvWriteAtMs = 0L
                 csvWriter = FileWriter(file, true).apply {
                     appendLine(
                         "timestamp_ms,speed_kph,rpm,odo_km,tripf_km,fuel_bars,dte_km,afe_kmpl,ife_kmpl," +
                             "battery_v,throttle_pct,engine_load,inj_time_us,accum_inj,engine_temp_c,engine_temp_raw," +
-                            "intake_temp_c,intake_temp_raw,mil_on,mil_blink,isg_blink,iss_count,capture_ss"
+                            "intake_temp_c,intake_temp_raw,mil_on,mil_blink,isg_blink,iss_count,capture_ss," +
+                            "iss_active,iss_dur_raw,ignition_on,data_id"
                     )
                     flush()
                 }
@@ -879,7 +1037,9 @@ class RideForegroundService : Service() {
         ride.onTelemetry(state, dataId, now)
 
         if (dataId == 0x10) {
-            refuelDetector.observe(state.fuelBars, state.speedKph)?.let { jump ->
+            val isKeyOff = (state.batteryVoltage != null && state.batteryVoltage < 9.0 &&
+                (state.engineRpm ?: 0) == 0 && (state.speedKph ?: 0) == 0) || state.ignitionOn == false
+            refuelDetector.observe(state.fuelBars, state.speedKph, isKeyOff = isKeyOff)?.let { jump ->
                 RideStateStore.setDetectedRefuelJump(jump)
                 RideStateStore.log("SYS", "Refuel jump detected (${jump.first} -> ${jump.second} bars)")
             }
@@ -938,6 +1098,12 @@ class RideForegroundService : Service() {
                 fuelPricePerLiter = price,
             )
             RideStateStore.saveRideRecord(applicationContext, record)
+            MaintenanceReminderScheduler.evaluateAndSchedule(
+                context = applicationContext,
+                settings = appState.settings,
+                overrideOdoKm = record.endOdoKm,
+            )
+            GoogleDriveSyncScheduler.enqueuePostRideBackup(applicationContext)
             RideStateStore.log(
                 "SYS",
                 "Ride saved (${"%.2f".format(Locale.US, record.distanceKm)} km, est Rs ${"%.2f".format(Locale.US, record.estimatedCostInr)}, max thr ${"%.1f".format(Locale.US, record.maxThrottlePct)}%)",
@@ -951,23 +1117,38 @@ class RideForegroundService : Service() {
         refuelDetector.reset()
     }
 
-    private fun appendRideCsv(t: JupiterTelemetryState) {
+    private fun appendRideCsv(
+        t: JupiterTelemetryState,
+        dataId: Int = 0,
+        discreteEvent: Boolean = false,
+    ) {
+        val isKeyOff = (t.batteryVoltage != null && t.batteryVoltage < 9.0 &&
+            (t.engineRpm ?: 0) == 0 && (t.speedKph ?: 0) == 0) || t.ignitionOn == false
+        if (isKeyOff) return
+
         synchronized(csvLock) {
+            val nowMs = t.lastFrameAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+            if (!discreteEvent && lastRoutineCsvWriteAtMs > 0L && (nowMs - lastRoutineCsvWriteAtMs) < 950L) {
+                return
+            }
             if (csvWriter == null && !manualDisconnect) {
                 openRideCsv()
             }
             val w = csvWriter ?: return
+            val idHex = if (dataId > 0) "0x%02X".format(dataId) else ""
             val ok = runCatching {
                 w.appendLine(
-                    "${t.lastFrameAtMs},${t.speedKph ?: ""},${t.engineRpm ?: ""},${t.odometerKm ?: ""}," +
+                    "$nowMs,${t.speedKph ?: ""},${t.engineRpm ?: ""},${t.odometerKm ?: ""}," +
                         "${t.tripFKm ?: ""},${t.fuelBars ?: ""},${t.distanceToEmptyKm ?: ""}," +
                         "${t.averageFuelEconomyKmpl ?: ""},${t.instantFuelEconomyKmpl ?: ""}," +
                         "${t.batteryVoltage?.let { "%.1f".format(Locale.US, it) } ?: ""},${t.throttlePercent ?: ""},${t.engineLoad ?: ""}," +
                         "${t.fuelInjectionTimeUs ?: ""},${t.accumulatedFuelInjectionTime ?: ""},${t.engineTempC ?: ""},${t.engineTempRaw ?: ""}," +
                         "${t.intakeAirTempC ?: ""},${t.intakeAirTempRaw ?: ""},${t.milCheckEngineOn}," +
-                        "${t.milBlinkCode ?: ""},${t.isgBlinkCode ?: ""},${t.issCount ?: ""},${t.captureScreenshotFlag ?: ""}"
+                        "${t.milBlinkCode ?: ""},${t.isgBlinkCode ?: ""},${t.issCount ?: ""},${t.captureScreenshotFlag ?: ""}," +
+                        "${t.issActive},${t.issDurationRaw ?: ""},${t.ignitionOn ?: ""},$idHex"
                 )
                 w.flush()
+                lastRoutineCsvWriteAtMs = nowMs
                 true
             }.getOrDefault(false)
             if (!ok) {
@@ -1024,7 +1205,10 @@ class RideForegroundService : Service() {
         RideStateStore.flushTelemetrySnapshot(applicationContext)
         callControlManager.stop()
         RideStateStore.setDialerObserver(null)
+        fastHandshakeJob?.cancel()
+        reconnectJob?.cancel()
         stopLoops()
+        transport.closeImmediate()
         closeRideCsv(clearPath = true)
         releaseWakeLock()
         scope.cancel()
@@ -1046,6 +1230,7 @@ class RideForegroundService : Service() {
         const val ACTION_APPLY_BRIGHTNESS = "dev.jupiter.xonnect.BRIGHTNESS"
         const val ACTION_READ_CALIBRATION = "dev.jupiter.xonnect.READ_CALIBRATION"
         const val ACTION_SEND_CALIBRATION = "dev.jupiter.xonnect.SEND_CALIBRATION"
+        const val ACTION_REFRESH_WEATHER = "dev.jupiter.xonnect.REFRESH_WEATHER"
         const val ACTION_TRIGGER_ASSISTANT = "dev.jupiter.xonnect.ASSISTANT"
         const val ACTION_SEND_TEST_NAV = "dev.jupiter.xonnect.TEST_NAV"
         const val ACTION_CLEAR_NAV = "dev.jupiter.xonnect.CLEAR_NAV"

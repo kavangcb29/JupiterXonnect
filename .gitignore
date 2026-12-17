@@ -29,3 +29,7 @@ keystore.properties
 Thumbs.db
 *.swp
 *~
+
+# Local phone backups & personal notes
+backups/
+somethings usefull.txt

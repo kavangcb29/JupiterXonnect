@@ -324,7 +324,8 @@ class RideAnalyticsModelsTest {
         assertEquals(21.0, record.distanceKm, 0.01)
         assertEquals(49.0, record.avgAfeKmpl!!, 0.01)
         assertEquals(42.0, record.avgIfeKmpl!!, 0.01)
-        assertEquals(90, record.bestIfeKmpl)
+        // Key-off 7.0V decay frame (90 km/L) must not pollute either avgIfeKmpl or bestIfeKmpl
+        assertEquals(46, record.bestIfeKmpl)
         assertEquals(42.0, record.fuelEfficiencyKmplUsed, 0.01)
         // 21 km / 42.0 km/L = 0.5 L -> Rs 50.0
         assertEquals(0.5, record.estimatedFuelLiters, 0.001)
@@ -587,5 +588,57 @@ class RideAnalyticsModelsTest {
         val record = acc.buildRecord(fullToFullKmpl = 48.0, fuelPricePerLiter = 111.68)
         assertEquals(1, record.issStopCountDelta)
         assertEquals(6, record.issDurationDelta)
+    }
+
+    @Test
+    fun `active ride ignores zero odometer, key-off voltage decay, ignitionOn false, and impossible odo jumps`() {
+        val acc = ActiveRideAccumulator("TVSNT0FHB1790", "AA:BB:CC:DD:EE:FF", startTimeMs = 1_000L)
+        // Initial unpopulated 0.0 km odometer frame must NOT set startOdoKm = 0.0
+        acc.onTelemetry(
+            JupiterTelemetryState(speedKph = 0, odometerKm = 0.0, tripFKm = -1.0, batteryVoltage = 12.6, ignitionOn = true),
+            dataId = 0x10,
+            nowMs = 1_500L,
+        )
+        // Real riding frames: 8977.0 -> 8978.4 km
+        acc.onTelemetry(
+            JupiterTelemetryState(speedKph = 38, engineRpm = 4200, odometerKm = 8977.0, batteryVoltage = 13.9, ignitionOn = true),
+            dataId = 0x10,
+            nowMs = 2_000L,
+        )
+        acc.onTelemetry(
+            JupiterTelemetryState(speedKph = 44, engineRpm = 4700, odometerKm = 8978.4, batteryVoltage = 14.0, ignitionOn = true),
+            dataId = 0x10,
+            nowMs = 120_000L,
+        )
+        // Corrupted jump +500 km in one frame -> ignored
+        acc.onTelemetry(
+            JupiterTelemetryState(speedKph = 44, engineRpm = 4700, odometerKm = 9478.4, batteryVoltage = 14.0, ignitionOn = true),
+            dataId = 0x10,
+            nowMs = 121_000L,
+        )
+        // Trailing ignitionOn == false 0x19 decay -> ignored
+        acc.onTelemetry(
+            JupiterTelemetryState(instantFuelEconomyKmpl = 99, averageFuelEconomyKmpl = 99, batteryVoltage = 7.4, ignitionOn = false),
+            dataId = 0x19,
+            nowMs = 122_000L,
+        )
+
+        val record = acc.buildRecord(fullToFullKmpl = 50.0, fuelPricePerLiter = 105.0)
+        assertEquals(8977.0, record.startOdoKm!!, 0.01)
+        assertEquals(8978.4, record.endOdoKm!!, 0.01)
+        assertEquals(1.4, record.distanceKm, 0.05)
+    }
+
+    @Test
+    fun `RefuelJumpDetector ignores false fuel bar jumps while key is off`() {
+        val detector = RefuelJumpDetector()
+        assertNull(detector.observe(fuelBars = 2, speedKph = 0, isKeyOff = false))
+        // Ignition switched off and sensor decays / resets -> must not emit false refuel jump
+        assertNull(detector.observe(fuelBars = 5, speedKph = 0, isKeyOff = true))
+        assertNull(detector.observe(fuelBars = 5, speedKph = 0, isKeyOff = true))
+        // Ignition turns back on with legitimate full-tank bars -> emits once confirmed across 3 samples
+        assertNull(detector.observe(fuelBars = 5, speedKph = 0, isKeyOff = false))
+        assertNull(detector.observe(fuelBars = 5, speedKph = 0, isKeyOff = false))
+        assertEquals(2 to 5, detector.observe(fuelBars = 5, speedKph = 0, isKeyOff = false))
     }
 }
